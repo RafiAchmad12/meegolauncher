@@ -14,11 +14,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,7 +46,10 @@ import com.meego.launcher.ui.events.EventsPane
 import com.meego.launcher.ui.settings.HarmattanSettingsDialog
 import com.meego.launcher.ui.switcher.OpenAppsPane
 import com.meego.launcher.ui.theme.MeeGoColors
+import com.meego.launcher.ui.theme.MeeGoMotion
 import kotlinx.coroutines.launch
+
+private const val LOOP_BASE_CENTER = (Int.MAX_VALUE / 2) - ((Int.MAX_VALUE / 2) % 3)
 
 @Composable
 fun MeeGoHomeScreen(
@@ -63,13 +66,24 @@ fun MeeGoHomeScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val pagerState = rememberPagerState(initialPage = initialPane.coerceIn(0, 2), pageCount = { 3 })
+
+    // Circular infinite carousel loop: Events (0) <-> Applications (1) <-> Open Applications (2) <-> Events (0)
+    val startPage = LOOP_BASE_CENTER + initialPane.coerceIn(0, 2)
+    val pagerState = rememberPagerState(
+        initialPage = startPage,
+        pageCount = { Int.MAX_VALUE },
+    )
     var settingsOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialPane) {
-        val target = initialPane.coerceIn(0, 2)
-        if (pagerState.currentPage != target) {
-            pagerState.animateScrollToPage(target)
+        val targetLogical = initialPane.coerceIn(0, 2)
+        val currentLogical = Math.floorMod(pagerState.currentPage, 3)
+        if (currentLogical != targetLogical) {
+            val delta = targetLogical - currentLogical
+            pagerState.animateScrollToPage(
+                page = pagerState.currentPage + delta,
+                animationSpec = MeeGoMotion.harmattanSpring(),
+            )
         }
     }
 
@@ -85,21 +99,27 @@ fun MeeGoHomeScreen(
     val overlayTopDp = with(density) { overlayHeightPx.toDp() }
     val safeTopPadding = maxOf(systemTopDp, overlayTopDp, 36.dp)
 
+    val activeLogicalPane = Math.floorMod(pagerState.currentPage, 3)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MeeGoColors.BackgroundPrimary)
+            .background(MeeGoColors.CanvasPureBlack)
             .padding(top = safeTopPadding)
             .navigationBarsPadding(),
     ) {
         HorizontalPager(
             state = pagerState,
-            beyondViewportPageCount = 2,
+            beyondViewportPageCount = 1,
+            flingBehavior = PagerDefaults.flingBehavior(
+                state = pagerState,
+                snapAnimationSpec = MeeGoMotion.harmattanSpring(),
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
         ) { page ->
-            when (page) {
+            when (Math.floorMod(page, 3)) {
                 0 -> EventsPane(
                     notifications = notifications,
                     mediaState = mediaState,
@@ -128,31 +148,42 @@ fun MeeGoHomeScreen(
 
                 else -> OpenAppsPane(
                     tasks = openTasks,
+                    notifications = notifications,
+                    mediaState = mediaState,
                     appRepository = appRepository,
                     iconEngine = iconEngine,
                     usageAccessGranted = usageAccessGranted,
                     onFocusTask = { task -> appRepository.launchPackage(task.packageName) },
                     onDismissTask = { taskId -> appRepository.dismissTask(taskId) },
+                    onClearAll = { appRepository.clearAllTasks() },
                 )
             }
         }
 
-        // Ultra-minimal Nokia N9 bottom indicator (zero text tabs)
+        // Ultra-minimal Nokia N9 carousel indicator
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MeeGoColors.BackgroundPrimary)
+                .background(MeeGoColors.CanvasPureBlack)
                 .padding(vertical = 6.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             repeat(3) { idx ->
-                val active = pagerState.currentPage == idx
+                val active = activeLogicalPane == idx
                 Box(
                     modifier = Modifier
                         .padding(horizontal = 5.dp)
                         .clip(RoundedCornerShape(99.dp))
-                        .clickable { scope.launch { pagerState.animateScrollToPage(idx) } }
+                        .clickable {
+                            val delta = idx - activeLogicalPane
+                            scope.launch {
+                                pagerState.animateScrollToPage(
+                                    page = pagerState.currentPage + delta,
+                                    animationSpec = MeeGoMotion.harmattanSpring(),
+                                )
+                            }
+                        }
                         .padding(3.dp),
                 ) {
                     Box(
@@ -160,7 +191,7 @@ fun MeeGoHomeScreen(
                             .width(if (active) 16.dp else 5.dp)
                             .height(3.dp)
                             .clip(CircleShape)
-                            .background(if (active) MeeGoColors.AccentBlue else Color(0xFF282828)),
+                            .background(if (active) MeeGoColors.NokiaMeeGoBlue else Color(0xFF282828)),
                     )
                 }
             }
