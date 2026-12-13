@@ -66,6 +66,7 @@ fun EventsPane(
     iconEngine: IconPackEngine,
     notificationAccessEnabled: Boolean,
     accessibilityOverlayEnabled: Boolean,
+    onOpenSettings: () -> Unit,
     onDismissNotification: (String) -> Unit,
     onSendReply: (String, String) -> Unit,
 ) {
@@ -101,14 +102,15 @@ fun EventsPane(
                     text = clockFormat.format(now),
                     style = MeeGoTypography.ClockHero,
                 )
-                Column(horizontalAlignment = Alignment.End) {
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     BasicText(
                         text = dateFormat.format(now),
                         style = MeeGoTypography.CardTitle.copy(fontSize = 13.sp),
                     )
                     BasicText(
-                        text = "MeeGo Harmattan",
-                        style = MeeGoTypography.CardBody,
+                        text = "Harmattan Settings ⚙",
+                        style = MeeGoTypography.AppLabel.copy(color = MeeGoColors.AccentBlue),
+                        modifier = Modifier.clickable(onClick = onOpenSettings),
                     )
                 }
             }

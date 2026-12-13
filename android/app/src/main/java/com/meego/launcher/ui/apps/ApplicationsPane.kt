@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,9 +33,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,6 +52,7 @@ import com.meego.launcher.ui.theme.MeeGoTypography
 
 /**
  * Pane 1: Continuous 4-column scrolling squircle grid (zero pagination dots).
+ * Search is triggered via the header pill or mid-grid overscroll, avoiding One UI top-bar clashes.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -59,12 +61,32 @@ fun ApplicationsPane(
     appRepository: AppRepository,
     iconEngine: IconPackEngine,
     onLaunchApp: (MeeGoAppItem) -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     var searchVisible by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var contextMenuApp by remember { mutableStateOf<MeeGoAppItem?>(null) }
 
     val gridState = rememberLazyGridState()
+
+    val overscrollRevealConnection = remember(gridState) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (source == NestedScrollSource.UserInput &&
+                    gridState.firstVisibleItemIndex == 0 &&
+                    gridState.firstVisibleItemScrollOffset == 0 &&
+                    available.y > 28f
+                ) {
+                    searchVisible = true
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     val filteredApps = remember(apps, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -83,16 +105,70 @@ fun ApplicationsPane(
             .background(MeeGoColors.BackgroundPrimary),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Pull-down search pill
+            // Crisp N9 Header Row cleanly below the Status Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BasicText("Applications", style = MeeGoTypography.PaneTitle)
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(
+                                if (searchVisible) MeeGoColors.AccentBlue else MeeGoColors.SurfaceCard,
+                            )
+                            .border(
+                                1.dp,
+                                if (searchVisible) MeeGoColors.AccentBlue else MeeGoColors.BorderCard,
+                                RoundedCornerShape(99.dp),
+                            )
+                            .clickable {
+                                if (searchVisible) {
+                                    searchQuery = ""
+                                    searchVisible = false
+                                } else {
+                                    searchVisible = true
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        BasicText(
+                            text = if (searchVisible) "Close" else "⌕ Search",
+                            style = MeeGoTypography.AppLabel,
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(MeeGoColors.SurfaceCard)
+                            .border(1.dp, MeeGoColors.BorderCard, RoundedCornerShape(99.dp))
+                            .clickable(onClick = onOpenSettings)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        BasicText("⚙", style = MeeGoTypography.AppLabel)
+                    }
+                }
+            }
+
+            // Expandable Search Pill
             AnimatedVisibility(visible = searchVisible) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
                         .clip(RoundedCornerShape(99.dp))
                         .background(MeeGoColors.SurfaceCard)
-                        .border(1.dp, MeeGoColors.BorderCard, RoundedCornerShape(99.dp))
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                        .border(1.dp, MeeGoColors.AccentBlue, RoundedCornerShape(99.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -110,36 +186,15 @@ fun ApplicationsPane(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    BasicText(
-                        text = "✕",
-                        style = MeeGoTypography.CardBody,
-                        modifier = Modifier
-                            .clickable {
-                                searchQuery = ""
-                                searchVisible = false
-                            }
-                            .padding(horizontal = 4.dp),
-                    )
-                }
-            }
-
-            if (!searchVisible) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .pointerInput(Unit) {
-                            detectVerticalDragGestures { _, dragAmount ->
-                                if (dragAmount > 14f) searchVisible = true
-                            }
-                        }
-                        .clickable { searchVisible = true }
-                        .padding(top = 6.dp, bottom = 4.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    BasicText(
-                        text = "Pull down or tap to search",
-                        style = MeeGoTypography.CardBody.copy(color = Color(0xFF555555), fontSize = 11.sp),
-                    )
+                    if (searchQuery.isNotEmpty()) {
+                        BasicText(
+                            text = "✕",
+                            style = MeeGoTypography.CardBody,
+                            modifier = Modifier
+                                .clickable { searchQuery = "" }
+                                .padding(horizontal = 4.dp),
+                        )
+                    }
                 }
             }
 
@@ -148,21 +203,16 @@ fun ApplicationsPane(
                 columns = GridCells.Fixed(4),
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(gridState) {
-                        detectVerticalDragGestures { _, dragAmount ->
-                            if (gridState.firstVisibleItemIndex == 0 &&
-                                gridState.firstVisibleItemScrollOffset == 0 &&
-                                dragAmount > 22f
-                            ) {
-                                searchVisible = true
-                            }
-                        }
-                    },
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    .nestedScroll(overscrollRevealConnection),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(items = filteredApps, key = { it.id }) { app ->
+                items(
+                    items = filteredApps,
+                    key = { it.id },
+                    contentType = { "app_tile" },
+                ) { app ->
                     val activityInfo = remember(app.id) { appRepository.getActivityInfo(app.id) }
 
                     Column(

@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -155,9 +155,10 @@ fun OpenAppsPane(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(items = tasks, key = { it.id }) { task ->
+                itemsIndexed(items = tasks, key = { _, it -> it.id }) { idx, task ->
                     OpenAppTaskCard(
                         task = task,
+                        isMostRecent = idx == 0,
                         appRepository = appRepository,
                         iconEngine = iconEngine,
                         onFocus = { onFocusTask(task) },
@@ -195,6 +196,7 @@ private fun HeaderPill(
 @Composable
 private fun OpenAppTaskCard(
     task: OpenAppTask,
+    isMostRecent: Boolean,
     appRepository: AppRepository,
     iconEngine: IconPackEngine,
     onFocus: () -> Unit,
@@ -236,7 +238,11 @@ private fun OpenAppTaskCard(
             }
             .clip(RoundedCornerShape(14.dp))
             .background(MeeGoColors.SurfaceCard)
-            .border(1.dp, MeeGoColors.BorderCard, RoundedCornerShape(14.dp))
+            .border(
+                1.dp,
+                if (isMostRecent) MeeGoColors.AccentBlue else MeeGoColors.BorderCard,
+                RoundedCornerShape(14.dp),
+            )
             .clickable(onClick = onFocus)
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),

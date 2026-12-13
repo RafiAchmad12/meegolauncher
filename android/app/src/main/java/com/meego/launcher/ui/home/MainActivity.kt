@@ -22,6 +22,7 @@ import com.meego.launcher.data.AppRepository
 import com.meego.launcher.engine.IconPackEngine
 import com.meego.launcher.service.MeeGoNotificationListener
 import com.meego.launcher.service.MeeGoSystemOverlayService
+import com.meego.launcher.ui.settings.MeeGoPreferences
 import com.meego.launcher.ui.theme.MeeGoTheme
 
 class MainActivity : ComponentActivity() {
@@ -33,12 +34,14 @@ class MainActivity : ComponentActivity() {
     private var notificationAccessEnabled by mutableStateOf(false)
     private var accessibilityOverlayEnabled by mutableStateOf(false)
     private var usageAccessGranted by mutableStateOf(false)
+    private var writeSettingsGranted by mutableStateOf(false)
+    private var lockOnWakeEnabled by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        hideSystemBars()
+        configureSystemBars()
 
         appRepository = AppRepository(applicationContext, lifecycleScope)
         iconEngine = IconPackEngine(applicationContext)
@@ -62,6 +65,12 @@ class MainActivity : ComponentActivity() {
                     notificationAccessEnabled = notificationAccessEnabled,
                     accessibilityOverlayEnabled = accessibilityOverlayEnabled,
                     usageAccessGranted = usageAccessGranted,
+                    writeSettingsGranted = writeSettingsGranted,
+                    lockScreenOnWakeEnabled = lockOnWakeEnabled,
+                    onToggleLockScreenOnWake = { enabled ->
+                        MeeGoPreferences.setLockOnWakeEnabled(this, enabled)
+                        lockOnWakeEnabled = enabled
+                    },
                 )
             }
         }
@@ -75,7 +84,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        hideSystemBars()
+        configureSystemBars()
         refreshSystemIntegrationFlags()
         appRepository.refreshOpenTasks()
     }
@@ -85,11 +94,19 @@ class MainActivity : ComponentActivity() {
         appRepository.dispose()
     }
 
-    private fun hideSystemBars() {
+    /**
+     * Keep the top status bar inset intact (never collapse to 0dp!) so content never hides
+     * under MeeGoSystemOverlayService and One UI doesn't bounce transient bars on swipe.
+     * Hide only the bottom navigation bar.
+     */
+    private fun configureSystemBars() {
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.show(WindowInsetsCompat.Type.statusBars())
+        controller.hide(WindowInsetsCompat.Type.navigationBars())
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
     }
 
     private fun refreshSystemIntegrationFlags() {
@@ -115,5 +132,7 @@ class MainActivity : ComponentActivity() {
             packageName,
         )
         usageAccessGranted = mode == AppOpsManager.MODE_ALLOWED
+        writeSettingsGranted = Settings.System.canWrite(this)
+        lockOnWakeEnabled = MeeGoPreferences.isLockOnWakeEnabled(this)
     }
 }
