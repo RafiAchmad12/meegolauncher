@@ -20,6 +20,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import com.meego.launcher.MeeGoApplication
 import com.meego.launcher.data.AppRepository
 import com.meego.launcher.data.SystemController
 import com.meego.launcher.engine.IconPackEngine
@@ -58,10 +59,10 @@ class MainActivity : ComponentActivity() {
         hideSystemBars()
         applyCarouselGestureExclusion()
 
-        appRepository = AppRepository(applicationContext, lifecycleScope)
-        iconEngine = IconPackEngine(applicationContext)
-        systemController = SystemController(applicationContext)
-        ShizukuBridge.init()
+        val app = MeeGoApplication.instance
+        appRepository = app.appRepository
+        iconEngine = app.iconEngine
+        systemController = app.systemController
         requestedPane = intent?.getIntExtra("open_pane", 1) ?: 1
 
         onBackPressedDispatcher.addCallback(
@@ -125,7 +126,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        appRepository.dispose()
     }
 
     /**

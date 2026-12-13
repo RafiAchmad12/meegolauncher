@@ -1,6 +1,7 @@
 package com.meego.launcher.ui.components
 
 import android.content.pm.LauncherActivityInfo
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -23,16 +24,20 @@ import androidx.compose.ui.unit.dp
 import com.meego.launcher.engine.IconPackEngine
 import com.meego.launcher.engine.SquirclePath
 import com.meego.launcher.ui.theme.MeeGoColors
+import kotlin.math.roundToInt
 
 object SquircleShape : Shape {
+    private val outlineCache = LruCache<Int, Outline.Generic>(24)
+
     override fun createOutline(
         size: Size,
         layoutDirection: LayoutDirection,
         density: Density,
     ): Outline {
-        val side = minOf(size.width, size.height)
-        val path = SquirclePath.buildAndroidPath(side, inset = 0f).asComposePath()
-        return Outline.Generic(path)
+        val sidePx = minOf(size.width, size.height).roundToInt().coerceAtLeast(2)
+        outlineCache.get(sidePx)?.let { return it }
+        val path = SquirclePath.buildAndroidPath(sidePx.toFloat(), inset = 0f).asComposePath()
+        return Outline.Generic(path).also { outlineCache.put(sidePx, it) }
     }
 }
 

@@ -70,6 +70,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
@@ -432,7 +433,7 @@ private fun AppGridTile(
         animationSpec = tween(160, easing = MeeGoMotion.MeeGoDecelerateEasing),
         label = "rearrangeDimAlpha",
     )
-    var iconBounds by remember { mutableStateOf<Rect?>(null) }
+    val coordsRef = remember { CoordinatesRef() }
 
     Column(
         modifier = modifier
@@ -458,21 +459,26 @@ private fun AppGridTile(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = {
-                    if (rearrangeMode) onOpenInfo() else onLaunch(iconBounds)
+                    if (rearrangeMode) {
+                        onOpenInfo()
+                    } else {
+                        val b = coordsRef.coords?.takeIf { it.isAttached }?.boundsInWindow()
+                        val rect = b?.let {
+                            Rect(
+                                it.left.roundToInt(),
+                                it.top.roundToInt(),
+                                it.right.roundToInt(),
+                                it.bottom.roundToInt(),
+                            )
+                        }
+                        onLaunch(rect)
+                    }
                 },
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
-            modifier = Modifier.onGloballyPositioned { coords ->
-                val b = coords.boundsInWindow()
-                iconBounds = Rect(
-                    b.left.roundToInt(),
-                    b.top.roundToInt(),
-                    b.right.roundToInt(),
-                    b.bottom.roundToInt(),
-                )
-            },
+            modifier = Modifier.onGloballyPositioned { coordsRef.coords = it },
         ) {
             SquircleAppIcon(
                 activityInfo = activityInfo,
@@ -534,6 +540,8 @@ private fun AppGridTile(
         )
     }
 }
+
+private class CoordinatesRef(var coords: LayoutCoordinates? = null)
 
 /**
  * Isolated wobble modifier so infinite animation ONLY allocates while rearrangeMode is true.

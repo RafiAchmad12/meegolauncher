@@ -26,6 +26,7 @@
         android:required="false" />
 
     <application
+        android:name=".MeeGoApplication"
         android:allowBackup="true"
         android:label="@string/app_name"
         android:supportsRtl="true"
@@ -50,9 +51,9 @@
             android:name=".ui.lock.MeeGoLockActivity"
             android:excludeFromRecents="true"
             android:exported="false"
-            android:launchMode="singleTop"
-            android:showWhenLocked="true"
-            android:turnScreenOn="true" />
+            android:launchMode="singleTask"
+            android:noHistory="false"
+            android:showWhenLocked="true" />
 
         <service
             android:name=".service.MeeGoNotificationListener"

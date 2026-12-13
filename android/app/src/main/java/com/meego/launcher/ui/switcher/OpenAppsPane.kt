@@ -68,6 +68,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -354,7 +355,7 @@ private fun EdgeToEdgeTaskCard(
     val velocityTracker = remember { VelocityTracker() }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    var cardBounds by remember { mutableStateOf<Rect?>(null) }
+    val coordsRef = remember { CardCoordsRef() }
 
     val baseScale by animateFloatAsState(
         targetValue = when {
@@ -399,15 +400,7 @@ private fun EdgeToEdgeTaskCard(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(screenAspectRatio)
-            .onGloballyPositioned { coords ->
-                val b = coords.boundsInWindow()
-                cardBounds = Rect(
-                    b.left.roundToInt(),
-                    b.top.roundToInt(),
-                    b.right.roundToInt(),
-                    b.bottom.roundToInt(),
-                )
-            }
+            .onGloballyPositioned { coordsRef.coords = it }
             .graphicsLayer {
                 translationY = dragY.value
                 val dragScale = (1f + dragY.value / 1100f).coerceIn(0.85f, 1f)
@@ -464,7 +457,16 @@ private fun EdgeToEdgeTaskCard(
                 onClick = {
                     if (!closeMode) {
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        onFocus(cardBounds)
+                        val b = coordsRef.coords?.takeIf { it.isAttached }?.boundsInWindow()
+                        val rect = b?.let {
+                            Rect(
+                                it.left.roundToInt(),
+                                it.top.roundToInt(),
+                                it.right.roundToInt(),
+                                it.bottom.roundToInt(),
+                            )
+                        }
+                        onFocus(rect)
                     }
                 },
                 onLongClick = onEnterCloseMode,
@@ -503,8 +505,9 @@ private fun EdgeToEdgeTaskCard(
                             verticalArrangement = Arrangement.SpaceBetween,
                         ) {
                             activeMedia.albumArt?.let { art ->
+                                val artImage = remember(art) { art.asImageBitmap() }
                                 Image(
-                                    bitmap = art.asImageBitmap(),
+                                    bitmap = artImage,
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -553,8 +556,9 @@ private fun EdgeToEdgeTaskCard(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             latestNotif.pictureBitmap?.let { pic ->
+                                val picImage = remember(pic) { pic.asImageBitmap() }
                                 Image(
-                                    bitmap = pic.asImageBitmap(),
+                                    bitmap = picImage,
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -617,3 +621,5 @@ private fun EdgeToEdgeTaskCard(
         }
     }
 }
+
+private class CardCoordsRef(var coords: LayoutCoordinates? = null)

@@ -1,13 +1,19 @@
 package com.meego.launcher.ui.events
 
+import android.app.ActivityOptions
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,10 +34,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,13 +66,11 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * View 1: Borderless Editorial Events Feed matching Nokia N950 walkthrough (04:12–04:30).
- * - Large Light day ("Sunday") + muted full date ("13 December 2026") on pure #000000
- * - Zero chunky grey boxes: notifications float directly on #000000 with crisp 1dp hairlines
- * - Collapsible single-line system status strip for FLAG_ONGOING_EVENT items
- * - SwipeToDismissBox + animateItem() + inline photos + direct-reply
+ * View 1: Authentic Borderless Editorial Nokia N9 Events Feed (Walkthrough 04:12–04:30).
+ * - Horizontal swipes NEVER get intercepted by row swipe gestures so 3-pane carousel gliding is 100% fluid.
+ * - Notifications sit borderless on #000000 with crisp 1dp hairlines, inline photos, direct-reply,
+ *   per-item dismiss on long-press (or subtle top-right "Clear" pill matching real Harmattan).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EventsPane(
     notifications: List<MeeGoNotificationItem>,
@@ -111,26 +111,48 @@ fun EventsPane(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
         ) {
-            // Editorial N9 Header: Large Light Day + Muted Full Date (04:14)
+            // Editorial N9 Header: Large Light Day + Muted Full Date + Clear button when notifications exist
             item(key = "events_header") {
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(onClick = onOpenSettings)
                         .padding(bottom = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
                 ) {
-                    BasicText(
-                        text = dayFormat.format(now),
-                        style = MeeGoTypography.SectionHeader.copy(
-                            fontSize = 28.sp,
-                            lineHeight = 32.sp,
-                        ),
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    BasicText(
-                        text = fullDateFormat.format(now),
-                        style = MeeGoTypography.NotificationBody.copy(color = MeeGoColors.InkSecondary),
-                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(onClick = onOpenSettings),
+                    ) {
+                        BasicText(
+                            text = dayFormat.format(now),
+                            style = MeeGoTypography.SectionHeader.copy(
+                                fontSize = 28.sp,
+                                lineHeight = 32.sp,
+                            ),
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        BasicText(
+                            text = fullDateFormat.format(now),
+                            style = MeeGoTypography.NotificationBody.copy(color = MeeGoColors.InkSecondary),
+                        )
+                    }
+                    if (realNotifications.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(MeeGoColors.CardElevated)
+                                .border(1.dp, MeeGoColors.DividerHairline, RoundedCornerShape(99.dp))
+                                .clickable {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    onClearAll()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                        ) {
+                            BasicText("Clear", style = MeeGoTypography.AppLabel)
+                        }
+                    }
                 }
                 Box(
                     modifier = Modifier
@@ -183,7 +205,9 @@ fun EventsPane(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val summary = ongoingNotifications.joinToString(" · ") { it.title }
+                            val summary = remember(ongoingNotifications) {
+                                ongoingNotifications.joinToString(" · ") { it.title }
+                            }
                             BasicText(
                                 text = "System (${ongoingNotifications.size}) · $summary",
                                 style = MeeGoTypography.CardBody.copy(color = MeeGoColors.InkMuted),
@@ -207,7 +231,7 @@ fun EventsPane(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable { runCatching { sys.contentIntent?.send() } }
+                                            .clickable { sendNotificationIntent(context, sys.contentIntent) }
                                             .padding(vertical = 2.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
@@ -233,14 +257,12 @@ fun EventsPane(
                 }
             }
 
-            // Conditional Media Controller Strip directly on #000000
             if (mediaState != null) {
                 item(key = "media_strip") {
                     BorderlessMediaStrip(mediaState)
                 }
             }
 
-            // Borderless Editorial Notification Feed
             if (realNotifications.isEmpty()) {
                 item(key = "empty_events") {
                     Box(
@@ -260,67 +282,19 @@ fun EventsPane(
                 }
             } else {
                 items(items = realNotifications, key = { it.key }) { item ->
-                    val dismissState = rememberSwipeToDismissBoxState(
-                        confirmValueChange = { value ->
-                            if (value == SwipeToDismissBoxValue.StartToEnd ||
-                                value == SwipeToDismissBoxValue.EndToStart
-                            ) {
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                onDismissNotification(item.key)
-                                true
-                            } else {
-                                false
-                            }
+                    BorderlessNotificationRow(
+                        item = item,
+                        onLaunch = {
+                            val sent = sendNotificationIntent(context, item.contentIntent)
+                            if (!sent) appRepository.launchPackage(item.packageName)
                         },
-                    )
-
-                    SwipeToDismissBox(
-                        state = dismissState,
+                        onDismiss = {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            onDismissNotification(item.key)
+                        },
+                        onReply = { text -> onSendReply(item.key, text) },
                         modifier = Modifier.animateItem(),
-                        backgroundContent = {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(MeeGoColors.CanvasPureBlack),
-                            )
-                        },
-                        content = {
-                            BorderlessNotificationRow(
-                                item = item,
-                                onLaunch = {
-                                    val sent = runCatching {
-                                        item.contentIntent?.send()
-                                        item.contentIntent != null
-                                    }.getOrDefault(false)
-                                    if (!sent) appRepository.launchPackage(item.packageName)
-                                },
-                                onReply = { text -> onSendReply(item.key, text) },
-                            )
-                        },
                     )
-                }
-
-                item(key = "clear_all_footer") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 18.dp, bottom = 18.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(MeeGoColors.CardElevated)
-                                .border(1.dp, MeeGoColors.DividerHairline, RoundedCornerShape(99.dp))
-                                .clickable {
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    onClearAll()
-                                }
-                                .padding(horizontal = 26.dp, vertical = 8.dp),
-                        ) {
-                            BasicText("Clear", style = MeeGoTypography.AppLabel)
-                        }
-                    }
                 }
             }
         }
@@ -330,6 +304,23 @@ fun EventsPane(
             modifier = Modifier.fillMaxSize(),
         )
     }
+}
+
+private fun sendNotificationIntent(context: Context, intent: PendingIntent?): Boolean {
+    if (intent == null) return false
+    return runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val opts = ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                )
+                .toBundle()
+            intent.send(context, 0, null, null, null, null, opts)
+        } else {
+            intent.send()
+        }
+        true
+    }.getOrDefault(false)
 }
 
 @Composable
@@ -368,8 +359,9 @@ private fun BorderlessMediaStrip(mediaState: MediaPlaybackState) {
         ) {
             val art = mediaState.albumArt
             if (art != null) {
+                val artImage = remember(art) { art.asImageBitmap() }
                 Image(
-                    bitmap = art.asImageBitmap(),
+                    bitmap = artImage,
                     contentDescription = mediaState.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -451,20 +443,34 @@ private fun MonoControlBtn(symbol: String, active: Boolean = false, onClick: () 
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BorderlessNotificationRow(
     item: MeeGoNotificationItem,
     onLaunch: () -> Unit,
+    onDismiss: () -> Unit,
     onReply: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var showReplyBox by remember(item.key) { mutableStateOf(false) }
+    var showActions by remember(item.key) { mutableStateOf(false) }
     var replyDraft by remember(item.key) { mutableStateOf("") }
 
+    val primaryBmp = item.avatarBitmap ?: item.appIconBitmap
+    val primaryImage = remember(primaryBmp) { primaryBmp?.asImageBitmap() }
+    val badgeImage = remember(item.avatarBitmap, item.appIconBitmap) {
+        if (item.avatarBitmap != null) item.appIconBitmap?.asImageBitmap() else null
+    }
+    val pictureImage = remember(item.pictureBitmap) { item.pictureBitmap?.asImageBitmap() }
+
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .background(MeeGoColors.CanvasPureBlack)
-            .clickable(onClick = onLaunch)
+            .combinedClickable(
+                onClick = onLaunch,
+                onLongClick = { showActions = !showActions },
+            )
             .padding(top = 12.dp),
     ) {
         Row(
@@ -473,10 +479,9 @@ private fun BorderlessNotificationRow(
             verticalAlignment = Alignment.Top,
         ) {
             Box(modifier = Modifier.size(44.dp)) {
-                val primaryBmp = item.avatarBitmap ?: item.appIconBitmap
-                if (primaryBmp != null) {
+                if (primaryImage != null) {
                     Image(
-                        bitmap = primaryBmp.asImageBitmap(),
+                        bitmap = primaryImage,
                         contentDescription = item.appName,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -497,9 +502,9 @@ private fun BorderlessNotificationRow(
                         )
                     }
                 }
-                if (item.avatarBitmap != null && item.appIconBitmap != null) {
+                if (badgeImage != null) {
                     Image(
-                        bitmap = item.appIconBitmap.asImageBitmap(),
+                        bitmap = badgeImage,
                         contentDescription = null,
                         modifier = Modifier
                             .size(18.dp)
@@ -543,10 +548,10 @@ private fun BorderlessNotificationRow(
                     )
                 }
 
-                item.pictureBitmap?.let { pic ->
+                if (pictureImage != null) {
                     Spacer(modifier = Modifier.height(3.dp))
                     Image(
-                        bitmap = pic.asImageBitmap(),
+                        bitmap = pictureImage,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -572,17 +577,31 @@ private fun BorderlessNotificationRow(
                         text = item.appName,
                         style = MeeGoTypography.CardBody.copy(fontSize = 11.sp, color = MeeGoColors.InkMuted),
                     )
-                    if (item.canReply) {
-                        BasicText(
-                            text = if (showReplyBox) "Cancel" else "Reply",
-                            style = MeeGoTypography.AppLabel.copy(
-                                fontSize = 11.5.sp,
-                                color = MeeGoColors.NokiaMeeGoBlue,
-                            ),
-                            modifier = Modifier
-                                .clickable { showReplyBox = !showReplyBox }
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (item.canReply) {
+                            BasicText(
+                                text = if (showReplyBox) "Cancel" else "Reply",
+                                style = MeeGoTypography.AppLabel.copy(
+                                    fontSize = 11.5.sp,
+                                    color = MeeGoColors.NokiaMeeGoBlue,
+                                ),
+                                modifier = Modifier
+                                    .clickable { showReplyBox = !showReplyBox }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (showActions) {
+                            BasicText(
+                                text = "Remove",
+                                style = MeeGoTypography.AppLabel.copy(
+                                    fontSize = 11.5.sp,
+                                    color = MeeGoColors.AlertCrimson,
+                                ),
+                                modifier = Modifier
+                                    .clickable(onClick = onDismiss)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
                     }
                 }
 

@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.meego.launcher.data.AppRepository
@@ -64,9 +65,7 @@ fun MeeGoHomeScreen(
     onToggleLockScreenOnWake: (Boolean) -> Unit,
     onToggleEdgeSwipeHome: (Boolean) -> Unit,
 ) {
-    val context = LocalContext.current
     val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
 
     val startPage = LOOP_BASE_CENTER + initialPane.coerceIn(0, 2)
     val pagerState = rememberPagerState(
@@ -75,43 +74,13 @@ fun MeeGoHomeScreen(
     )
 
     var settingsOpen by remember { mutableStateOf(false) }
-    var statusMenuOpen by remember { mutableStateOf(false) }
-    var quickState by remember { mutableStateOf(QuickSettingsState()) }
-    var volumePercent by remember { mutableIntStateOf(60) }
-    var batteryPct by remember { mutableIntStateOf(100) }
-    var isCharging by remember { mutableStateOf(false) }
-    var clockText by remember { mutableStateOf("") }
-    val clockFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
-
-    val apps by appRepository.apps.collectAsState()
-    val openTasks by appRepository.openTasks.collectAsState()
-    val notifications by MeeGoNotificationListener.notifications.collectAsState()
-    val mediaState by MeeGoNotificationListener.mediaState.collectAsState()
     val overlayHeightPx by MeeGoSystemOverlayService.overlayHeightPx.collectAsState()
 
     // Pre-warm all squircle icons into RAM off-thread right on startup for 0ms scroll hits
-    LaunchedEffect(apps) {
-        if (apps.isNotEmpty()) {
-            iconEngine.prewarmAll(apps) { appRepository.getActivityInfo(it) }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            clockText = clockFormat.format(Date())
-            val (pct, charging) = systemController.readBatteryStatus()
-            batteryPct = pct
-            isCharging = charging
-            quickState = systemController.readCurrentState()
-            volumePercent = systemController.readMediaVolumePercent()
-            delay(15_000L)
-        }
-    }
-
-    LaunchedEffect(statusMenuOpen) {
-        if (statusMenuOpen) {
-            quickState = systemController.readCurrentState()
-            volumePercent = systemController.readMediaVolumePercent()
+    val appsForPrewarm by appRepository.apps.collectAsState()
+    LaunchedEffect(appsForPrewarm) {
+        if (appsForPrewarm.isNotEmpty()) {
+            iconEngine.prewarmAll(appsForPrewarm) { appRepository.getActivityInfo(it) }
         }
     }
 
@@ -130,20 +99,14 @@ fun MeeGoHomeScreen(
     val cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val overlayTopDp = with(density) { overlayHeightPx.toDp() }
     val statusBarHeight = maxOf(cutoutTopDp, overlayTopDp, 32.dp)
-    val hasUnread = remember(notifications) { notifications.any { it.isUnread } }
-    val unreadCounts = remember(notifications) {
-        notifications
-            .filter { !it.isOngoing && it.isUnread }
-            .groupingBy { it.packageName }
-            .eachCount()
-    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MeeGoColors.CanvasPureBlack),
     ) {
-        // Full-bleed 3-Pane Circular Carousel (zero bottom carousel dots, pure Nokia N9 glass)
+        // Full-bleed 3-Pane Circular Carousel: state collection is isolated inside each pane host
+        // so status bar ticks or incoming notifications never recompose unrelated panes.
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
@@ -157,121 +120,31 @@ fun MeeGoHomeScreen(
                 .navigationBarsPadding(),
         ) { page ->
             when (Math.floorMod(page, 3)) {
-                0 -> EventsPane(
-                    notifications = notifications,
-                    mediaState = mediaState,
+                0 -> EventsPaneHost(
                     appRepository = appRepository,
                     notificationAccessEnabled = notificationAccessEnabled,
                     accessibilityOverlayEnabled = accessibilityOverlayEnabled,
                     onOpenSettings = { settingsOpen = true },
-                    onDismissNotification = { key ->
-                        MeeGoNotificationListener.dismissNotification(key)
-                    },
-                    onClearAll = {
-                        MeeGoNotificationListener.clearAllNotifications()
-                    },
-                    onSendReply = { key, text ->
-                        MeeGoNotificationListener.sendDirectReply(context, key, text)
-                    },
                 )
 
-                1 -> ApplicationsPane(
-                    apps = apps,
-                    unreadCounts = unreadCounts,
+                1 -> ApplicationsPaneHost(
                     appRepository = appRepository,
                     iconEngine = iconEngine,
-                    onLaunchApp = { app, sourceView, sourceBounds ->
-                        appRepository.launchApp(app, sourceView, sourceBounds)
-                    },
                     onOpenSettings = { settingsOpen = true },
                 )
 
-                else -> OpenAppsPane(
-                    tasks = openTasks,
-                    notifications = notifications,
-                    mediaState = mediaState,
+                else -> OpenAppsPaneHost(
                     appRepository = appRepository,
                     iconEngine = iconEngine,
                     usageAccessGranted = usageAccessGranted,
-                    onFocusTask = { task, sourceView, sourceBounds ->
-                        appRepository.launchPackage(task.packageName, sourceView, sourceBounds)
-                    },
-                    onDismissTask = { taskId -> appRepository.dismissTask(taskId) },
-                    onClearAll = { appRepository.clearAllTasks() },
                 )
             }
         }
 
-        // Pinned In-Tree MeeGo Status Bar (zIndex = 10f, zero One UI bleed-through)
-        HarmattanStatusBar(
-            barHeight = statusBarHeight,
-            clockText = clockText,
-            batteryPct = batteryPct,
-            isCharging = isCharging,
-            hasUnread = hasUnread,
-            quickState = quickState,
-            onToggleMenu = { statusMenuOpen = !statusMenuOpen },
-            onPullDownMenu = { statusMenuOpen = true },
-        )
-
-        // In-Tree Pull-Down Status Menu (~35% height, layered directly beneath pinned Status Bar)
-        HarmattanStatusMenuOverlay(
-            visible = statusMenuOpen,
-            topOffset = statusBarHeight,
-            quickState = quickState,
-            volumePercent = volumePercent,
-            onDismiss = { statusMenuOpen = false },
-            onSelectProfile = { target ->
-                val actual = systemController.setRingerMode(target)
-                quickState = quickState.copy(ringer = actual)
-            },
-            onWifiClick = {
-                scope.launch {
-                    val toggledSilently = withContext(Dispatchers.IO) {
-                        systemController.toggleWifiOrOpenPanel(quickState.wifiEnabled)
-                    }
-                    if (toggledSilently) {
-                        delay(350L)
-                        quickState = systemController.readCurrentState()
-                    } else {
-                        statusMenuOpen = false
-                    }
-                }
-            },
-            onMobileDataClick = {
-                scope.launch {
-                    val toggledSilently = withContext(Dispatchers.IO) {
-                        systemController.toggleMobileDataOrOpenSettings(quickState.mobileDataActive)
-                    }
-                    if (toggledSilently) {
-                        delay(350L)
-                        quickState = systemController.readCurrentState()
-                    } else {
-                        statusMenuOpen = false
-                    }
-                }
-            },
-            onBluetoothClick = {
-                scope.launch {
-                    val toggledSilently = withContext(Dispatchers.IO) {
-                        systemController.toggleBluetoothOrOpenSettings(quickState.bluetoothEnabled)
-                    }
-                    if (toggledSilently) {
-                        delay(350L)
-                        quickState = systemController.readCurrentState()
-                    } else {
-                        statusMenuOpen = false
-                    }
-                }
-            },
-            onBrightnessChange = { pct ->
-                quickState = quickState.copy(brightnessPercent = pct)
-                systemController.setBrightnessPercent(pct)
-            },
-            onVolumeChange = { pct ->
-                volumePercent = pct
-                systemController.setMediaVolumePercent(pct)
-            },
+        // Isolated Status Bar & Pull-Down Status Menu (off-main-thread system IPC polling)
+        StatusBarAndMenuHost(
+            statusBarHeight = statusBarHeight,
+            systemController = systemController,
         )
 
         // In-Tree Harmattan Settings Overlay (no Dialog window leak)
@@ -290,4 +163,194 @@ fun MeeGoHomeScreen(
             )
         }
     }
+}
+
+@Composable
+private fun EventsPaneHost(
+    appRepository: AppRepository,
+    notificationAccessEnabled: Boolean,
+    accessibilityOverlayEnabled: Boolean,
+    onOpenSettings: () -> Unit,
+) {
+    val context = LocalContext.current
+    val notifications by MeeGoNotificationListener.notifications.collectAsState()
+    val mediaState by MeeGoNotificationListener.mediaState.collectAsState()
+
+    EventsPane(
+        notifications = notifications,
+        mediaState = mediaState,
+        appRepository = appRepository,
+        notificationAccessEnabled = notificationAccessEnabled,
+        accessibilityOverlayEnabled = accessibilityOverlayEnabled,
+        onOpenSettings = onOpenSettings,
+        onDismissNotification = { key -> MeeGoNotificationListener.dismissNotification(key) },
+        onClearAll = { MeeGoNotificationListener.clearAllNotifications() },
+        onSendReply = { key, text -> MeeGoNotificationListener.sendDirectReply(context, key, text) },
+    )
+}
+
+@Composable
+private fun ApplicationsPaneHost(
+    appRepository: AppRepository,
+    iconEngine: IconPackEngine,
+    onOpenSettings: () -> Unit,
+) {
+    val apps by appRepository.apps.collectAsState()
+    val notifications by MeeGoNotificationListener.notifications.collectAsState()
+    val unreadCounts = remember(notifications) {
+        notifications
+            .filter { !it.isOngoing && it.isUnread }
+            .groupingBy { it.packageName }
+            .eachCount()
+    }
+
+    ApplicationsPane(
+        apps = apps,
+        unreadCounts = unreadCounts,
+        appRepository = appRepository,
+        iconEngine = iconEngine,
+        onLaunchApp = { app, sourceView, sourceBounds ->
+            appRepository.launchApp(app, sourceView, sourceBounds)
+        },
+        onOpenSettings = onOpenSettings,
+    )
+}
+
+@Composable
+private fun OpenAppsPaneHost(
+    appRepository: AppRepository,
+    iconEngine: IconPackEngine,
+    usageAccessGranted: Boolean,
+) {
+    val openTasks by appRepository.openTasks.collectAsState()
+    val notifications by MeeGoNotificationListener.notifications.collectAsState()
+    val mediaState by MeeGoNotificationListener.mediaState.collectAsState()
+
+    OpenAppsPane(
+        tasks = openTasks,
+        notifications = notifications,
+        mediaState = mediaState,
+        appRepository = appRepository,
+        iconEngine = iconEngine,
+        usageAccessGranted = usageAccessGranted,
+        onFocusTask = { task, sourceView, sourceBounds ->
+            appRepository.launchPackage(task.packageName, sourceView, sourceBounds)
+        },
+        onDismissTask = { taskId -> appRepository.dismissTask(taskId) },
+        onClearAll = { appRepository.clearAllTasks() },
+    )
+}
+
+@Composable
+private fun StatusBarAndMenuHost(
+    statusBarHeight: Dp,
+    systemController: SystemController,
+) {
+    val scope = rememberCoroutineScope()
+    var statusMenuOpen by remember { mutableStateOf(false) }
+    var quickState by remember { mutableStateOf(QuickSettingsState()) }
+    var volumePercent by remember { mutableIntStateOf(60) }
+    var batteryPct by remember { mutableIntStateOf(100) }
+    var isCharging by remember { mutableStateOf(false) }
+    var clockText by remember { mutableStateOf("") }
+    val clockFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val notifications by MeeGoNotificationListener.notifications.collectAsState()
+    val hasUnread = remember(notifications) { notifications.any { it.isUnread } }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            clockText = clockFormat.format(Date())
+            val snapshot = withContext(Dispatchers.IO) {
+                val (pct, charging) = systemController.readBatteryStatus()
+                val qs = systemController.readCurrentState()
+                val vol = systemController.readMediaVolumePercent()
+                Triple(pct to charging, qs, vol)
+            }
+            batteryPct = snapshot.first.first
+            isCharging = snapshot.first.second
+            quickState = snapshot.second
+            volumePercent = snapshot.third
+            delay(20_000L)
+        }
+    }
+
+    LaunchedEffect(statusMenuOpen) {
+        if (statusMenuOpen) {
+            val (qs, vol) = withContext(Dispatchers.IO) {
+                systemController.readCurrentState() to systemController.readMediaVolumePercent()
+            }
+            quickState = qs
+            volumePercent = vol
+        }
+    }
+
+    HarmattanStatusBar(
+        barHeight = statusBarHeight,
+        clockText = clockText,
+        batteryPct = batteryPct,
+        isCharging = isCharging,
+        hasUnread = hasUnread,
+        quickState = quickState,
+        onToggleMenu = { statusMenuOpen = !statusMenuOpen },
+        onPullDownMenu = { statusMenuOpen = true },
+    )
+
+    HarmattanStatusMenuOverlay(
+        visible = statusMenuOpen,
+        topOffset = statusBarHeight,
+        quickState = quickState,
+        volumePercent = volumePercent,
+        onDismiss = { statusMenuOpen = false },
+        onSelectProfile = { target ->
+            val actual = systemController.setRingerMode(target)
+            quickState = quickState.copy(ringer = actual)
+        },
+        onWifiClick = {
+            scope.launch {
+                val toggledSilently = withContext(Dispatchers.IO) {
+                    systemController.toggleWifiOrOpenPanel(quickState.wifiEnabled)
+                }
+                if (toggledSilently) {
+                    delay(350L)
+                    quickState = withContext(Dispatchers.IO) { systemController.readCurrentState() }
+                } else {
+                    statusMenuOpen = false
+                }
+            }
+        },
+        onMobileDataClick = {
+            scope.launch {
+                val toggledSilently = withContext(Dispatchers.IO) {
+                    systemController.toggleMobileDataOrOpenSettings(quickState.mobileDataActive)
+                }
+                if (toggledSilently) {
+                    delay(350L)
+                    quickState = withContext(Dispatchers.IO) { systemController.readCurrentState() }
+                } else {
+                    statusMenuOpen = false
+                }
+            }
+        },
+        onBluetoothClick = {
+            scope.launch {
+                val toggledSilently = withContext(Dispatchers.IO) {
+                    systemController.toggleBluetoothOrOpenSettings(quickState.bluetoothEnabled)
+                }
+                if (toggledSilently) {
+                    delay(350L)
+                    quickState = withContext(Dispatchers.IO) { systemController.readCurrentState() }
+                } else {
+                    statusMenuOpen = false
+                }
+            }
+        },
+        onBrightnessChange = { pct ->
+            quickState = quickState.copy(brightnessPercent = pct)
+            systemController.setBrightnessPercent(pct)
+        },
+        onVolumeChange = { pct ->
+            volumePercent = pct
+            systemController.setMediaVolumePercent(pct)
+        },
+    )
 }
