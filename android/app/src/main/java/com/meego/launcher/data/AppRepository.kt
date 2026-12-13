@@ -17,6 +17,7 @@ import android.view.View
 import com.meego.launcher.domain.model.MeeGoAppItem
 import com.meego.launcher.domain.model.OpenAppTask
 import com.meego.launcher.engine.IconPackEngine
+import com.meego.launcher.engine.ShizukuBridge
 import com.meego.launcher.engine.TaskSnapshotCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -235,19 +236,28 @@ class AppRepository(
         dismissedTaskTimestamps[target.packageName] = System.currentTimeMillis()
         _openTasks.value = _openTasks.value.filterNot { it.id == taskId }
         TaskSnapshotCache.remove(target.packageName)
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        runCatching { am?.killBackgroundProcesses(target.packageName) }
+        scope.launch(Dispatchers.IO) {
+            if (!ShizukuBridge.forceStopPackage(target.packageName)) {
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                runCatching { am?.killBackgroundProcesses(target.packageName) }
+            }
+        }
     }
 
     fun clearAllTasks() {
         val now = System.currentTimeMillis()
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        _openTasks.value.forEach {
-            dismissedTaskTimestamps[it.packageName] = now
-            runCatching { am?.killBackgroundProcesses(it.packageName) }
-        }
+        val packages = _openTasks.value.map { it.packageName }
+        packages.forEach { dismissedTaskTimestamps[it] = now }
         _openTasks.value = emptyList()
         TaskSnapshotCache.clear()
+        scope.launch(Dispatchers.IO) {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            packages.forEach { pkg ->
+                if (!ShizukuBridge.forceStopPackage(pkg)) {
+                    runCatching { am?.killBackgroundProcesses(pkg) }
+                }
+            }
+        }
     }
 
     fun togglePin(appId: String) {

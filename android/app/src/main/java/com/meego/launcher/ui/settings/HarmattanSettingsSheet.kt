@@ -24,6 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,6 +33,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.meego.launcher.engine.ShizukuBridge
+import com.meego.launcher.engine.ShizukuStatus
 import com.meego.launcher.ui.lock.MeeGoLockActivity
 import com.meego.launcher.ui.theme.MeeGoColors
 import com.meego.launcher.ui.theme.MeeGoTypography
@@ -52,6 +56,7 @@ fun HarmattanSettingsOverlay(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val shizukuStatus by ShizukuBridge.status.collectAsState()
 
     Box(
         modifier = modifier
@@ -210,6 +215,28 @@ fun HarmattanSettingsOverlay(
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         },
                     )
+                },
+            )
+
+            SettingActionRow(
+                title = "Shizuku Bridge (Optional · Knox-Safe)",
+                subtitle = when (shizukuStatus) {
+                    ShizukuStatus.AUTHORIZED -> "Silent Wi-Fi/Data/BT toggles & real am force-stop active"
+                    ShizukuStatus.PERMISSION_REQUIRED -> "Shizuku detected · Tap to grant UID 2000 shell access"
+                    ShizukuStatus.UNAVAILABLE -> "Install & start Shizuku for silent toggles & true app close"
+                },
+                badge = when (shizukuStatus) {
+                    ShizukuStatus.AUTHORIZED -> "Active"
+                    ShizukuStatus.PERMISSION_REQUIRED -> "Authorize"
+                    ShizukuStatus.UNAVAILABLE -> "Inactive"
+                },
+                active = shizukuStatus == ShizukuStatus.AUTHORIZED,
+                onClick = {
+                    when (shizukuStatus) {
+                        ShizukuStatus.PERMISSION_REQUIRED -> ShizukuBridge.requestPermission()
+                        ShizukuStatus.UNAVAILABLE -> ShizukuBridge.refreshStatus()
+                        ShizukuStatus.AUTHORIZED -> ShizukuBridge.refreshStatus()
+                    }
                 },
             )
         }

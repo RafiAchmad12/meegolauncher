@@ -23,6 +23,7 @@ import androidx.lifecycle.lifecycleScope
 import com.meego.launcher.data.AppRepository
 import com.meego.launcher.data.SystemController
 import com.meego.launcher.engine.IconPackEngine
+import com.meego.launcher.engine.ShizukuBridge
 import com.meego.launcher.service.MeeGoNotificationListener
 import com.meego.launcher.service.MeeGoSystemOverlayService
 import com.meego.launcher.ui.settings.MeeGoPreferences
@@ -60,6 +61,7 @@ class MainActivity : ComponentActivity() {
         appRepository = AppRepository(applicationContext, lifecycleScope)
         iconEngine = IconPackEngine(applicationContext)
         systemController = SystemController(applicationContext)
+        ShizukuBridge.init()
         requestedPane = intent?.getIntExtra("open_pane", 1) ?: 1
 
         onBackPressedDispatcher.addCallback(
@@ -190,5 +192,6 @@ class MainActivity : ComponentActivity() {
         writeSettingsGranted = Settings.System.canWrite(this)
         lockOnWakeEnabled = MeeGoPreferences.isLockOnWakeEnabled(this)
         edgeSwipeHomeEnabled = MeeGoPreferences.isEdgeSwipeHomeEnabled(this)
+        ShizukuBridge.refreshStatus()
     }
 }

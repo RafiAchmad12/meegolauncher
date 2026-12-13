@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -62,6 +63,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -456,6 +458,7 @@ private fun ThirdPartyOverlayHost(
     onWindowModeChange: (launcherForeground: Boolean, expanded: Boolean) -> Unit,
 ) {
     val launcherForeground by MainActivity.isForeground.collectAsState()
+    val scope = rememberCoroutineScope()
     var menuOpen by remember { mutableStateOf(false) }
     var quickState by remember { mutableStateOf(QuickSettingsState()) }
     var volumePercent by remember { mutableIntStateOf(60) }
@@ -521,16 +524,43 @@ private fun ThirdPartyOverlayHost(
                 quickState = quickState.copy(ringer = actual)
             },
             onWifiClick = {
-                menuOpen = false
-                systemController.openWifiPanel()
+                scope.launch {
+                    val toggledSilently = withContext(Dispatchers.IO) {
+                        systemController.toggleWifiOrOpenPanel(quickState.wifiEnabled)
+                    }
+                    if (toggledSilently) {
+                        delay(350L)
+                        quickState = systemController.readCurrentState()
+                    } else {
+                        menuOpen = false
+                    }
+                }
             },
             onMobileDataClick = {
-                menuOpen = false
-                systemController.openMobileDataSettings()
+                scope.launch {
+                    val toggledSilently = withContext(Dispatchers.IO) {
+                        systemController.toggleMobileDataOrOpenSettings(quickState.mobileDataActive)
+                    }
+                    if (toggledSilently) {
+                        delay(350L)
+                        quickState = systemController.readCurrentState()
+                    } else {
+                        menuOpen = false
+                    }
+                }
             },
             onBluetoothClick = {
-                menuOpen = false
-                systemController.openBluetoothSettings()
+                scope.launch {
+                    val toggledSilently = withContext(Dispatchers.IO) {
+                        systemController.toggleBluetoothOrOpenSettings(quickState.bluetoothEnabled)
+                    }
+                    if (toggledSilently) {
+                        delay(350L)
+                        quickState = systemController.readCurrentState()
+                    } else {
+                        menuOpen = false
+                    }
+                }
             },
             onBrightnessChange = { pct ->
                 quickState = quickState.copy(brightnessPercent = pct)

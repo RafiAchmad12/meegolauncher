@@ -12,6 +12,7 @@ import android.os.BatteryManager
 import android.provider.Settings
 import com.meego.launcher.domain.model.QuickSettingsState
 import com.meego.launcher.domain.model.RingerModeState
+import com.meego.launcher.engine.ShizukuBridge
 
 class SystemController(private val context: Context) {
 
@@ -124,6 +125,24 @@ class SystemController(private val context: Context) {
             )
             Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, value)
         }
+    }
+
+    fun toggleWifiOrOpenPanel(currentlyEnabled: Boolean): Boolean {
+        if (ShizukuBridge.setWifiEnabled(!currentlyEnabled)) return true
+        openWifiPanel()
+        return false
+    }
+
+    fun toggleMobileDataOrOpenSettings(currentlyEnabled: Boolean): Boolean {
+        if (ShizukuBridge.setMobileDataEnabled(!currentlyEnabled)) return true
+        openMobileDataSettings()
+        return false
+    }
+
+    fun toggleBluetoothOrOpenSettings(currentlyEnabled: Boolean): Boolean {
+        if (ShizukuBridge.setBluetoothEnabled(!currentlyEnabled)) return true
+        openBluetoothSettings()
+        return false
     }
 
     fun openWifiPanel() {
