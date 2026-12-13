@@ -87,6 +87,7 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         private const val SNAPSHOT_TARGET_WIDTH = 360
         private const val INITIAL_CAPTURE_DELAY_MS = 850L
         private const val REFRESH_CAPTURE_INTERVAL_MS = 15_000L
+        private const val FRESH_SNAPSHOT_WINDOW_MS = 6_000L
         private const val MIN_RATE_LIMIT_MS = 1500L
 
         private val _overlayHeightPx = MutableStateFlow(0)
@@ -182,13 +183,14 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         val pm = getSystemService(POWER_SERVICE) as? PowerManager
         _isScreenInteractive.value = pm?.isInteractive ?: true
 
+        val fallbackBarPx = (28f * resources.displayMetrics.density).roundToInt()
         val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
-        val sysBarPx = if (resId > 0) resources.getDimensionPixelSize(resId) else 64
+        val sysBarPx = if (resId > 0) resources.getDimensionPixelSize(resId) else fallbackBarPx
         val cutoutPx = runCatching {
             windowManager.currentWindowMetrics.windowInsets
                 .displayCutout?.safeInsetTop ?: 0
         }.getOrDefault(0)
-        statusBarHeightPx = maxOf(sysBarPx, cutoutPx, 56)
+        statusBarHeightPx = maxOf(sysBarPx, cutoutPx, fallbackBarPx)
         _overlayHeightPx.value = statusBarHeightPx
 
         val owner = OverlayLifecycleOwner().also {
@@ -395,8 +397,13 @@ class MeeGoSystemOverlayService : AccessibilityService() {
 
     fun captureForegroundAndGoHome() {
         val pkg = currentForegroundPackage
+        val hasFreshSnapshot = pkg != null &&
+            TaskSnapshotCache[pkg] != null &&
+            (System.currentTimeMillis() - TaskSnapshotCache.lastCapturedAt(pkg)) < FRESH_SNAPSHOT_WINDOW_MS
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
             pkg != null &&
+            !hasFreshSnapshot &&
             pkg != packageName &&
             pkg != "com.android.systemui" &&
             _isScreenInteractive.value &&
@@ -429,6 +436,9 @@ class MeeGoSystemOverlayService : AccessibilityService() {
                 screenshotExecutor,
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
+                        // Signal Home navigation immediately once the hardware frame is captured,
+                        // then copy & scale the bitmap asynchronously without delaying UI transition.
+                        onComplete?.invoke()
                         val hwBuffer = screenshot.hardwareBuffer
                         var hwBitmap: Bitmap? = null
                         var swBitmap: Bitmap? = null
@@ -438,9 +448,8 @@ class MeeGoSystemOverlayService : AccessibilityService() {
                             if (hwBitmap != null) {
                                 swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
                                 if (swBitmap != null) {
-                                    // Preserve exact device aspect ratio (e.g. 720x1600 -> 360x800)
                                     val targetH = ((SNAPSHOT_TARGET_WIDTH.toFloat() * swBitmap.height.toFloat()) /
-                                        swBitmap.width.toFloat()).roundToInt().coerceAtLeast(360)
+                                        swBitmap.width.toFloat()).roundToInt().coerceAtLeast(SNAPSHOT_TARGET_WIDTH)
                                     scaled = Bitmap.createScaledBitmap(
                                         swBitmap,
                                         SNAPSHOT_TARGET_WIDTH,
@@ -455,7 +464,6 @@ class MeeGoSystemOverlayService : AccessibilityService() {
                             hwBitmap?.recycle()
                             hwBuffer.close()
                         }
-                        onComplete?.invoke()
                     }
 
                     override fun onFailure(errorCode: Int) {

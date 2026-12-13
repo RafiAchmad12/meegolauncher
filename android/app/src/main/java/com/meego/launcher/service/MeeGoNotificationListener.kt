@@ -18,24 +18,37 @@ import android.os.Build
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.LruCache
+import com.meego.launcher.MeeGoApplication
 import com.meego.launcher.domain.model.MediaPlaybackState
 import com.meego.launcher.domain.model.MeeGoNotificationItem
 import com.meego.launcher.engine.IconPackEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Module C: Live notification & media playback engine backed by NotificationListenerService.
- * Extracts squircle app icons, sender avatars, and attached pictures (EXTRA_PICTURE).
+ * Module C: Off-main-thread live notification & media engine backed by NotificationListenerService.
+ * Uses bounded LruCache, 120ms debounced sync, and 4s dismissal tombstones so notifications opened
+ * from Lock Screen or Events vanish immediately and never flicker back.
  */
 class MeeGoNotificationListener : NotificationListenerService() {
 
     companion object {
+        private const val DISMISS_TOMBSTONE_MS = 4000L
+        private const val SYNC_DEBOUNCE_MS = 120L
+
         private val _notifications = MutableStateFlow<List<MeeGoNotificationItem>>(emptyList())
         val notifications: StateFlow<List<MeeGoNotificationItem>> = _notifications.asStateFlow()
 
@@ -46,16 +59,24 @@ class MeeGoNotificationListener : NotificationListenerService() {
         private var instance: MeeGoNotificationListener? = null
 
         private val replyActions = ConcurrentHashMap<String, Pair<Notification.Action, RemoteInput>>()
+        private val dismissedTombstones = ConcurrentHashMap<String, Long>()
         private var activeMediaController: MediaController? = null
 
         fun dismissNotification(key: String) {
-            instance?.runCatching { cancelNotification(key) }
+            dismissedTombstones[key] = System.currentTimeMillis() + DISMISS_TOMBSTONE_MS
             _notifications.value = _notifications.value.filterNot { it.key == key }
+            replyActions.remove(key)
+            instance?.runCatching { cancelNotification(key) }
         }
 
         fun clearAllNotifications() {
+            val expiry = System.currentTimeMillis() + DISMISS_TOMBSTONE_MS
             val keys = _notifications.value.filterNot { it.isOngoing }.map { it.key }
-            keys.forEach { key -> instance?.runCatching { cancelNotification(key) } }
+            keys.forEach { key ->
+                dismissedTombstones[key] = expiry
+                replyActions.remove(key)
+                instance?.runCatching { cancelNotification(key) }
+            }
             _notifications.value = _notifications.value.filter { it.isOngoing }
         }
 
@@ -97,8 +118,9 @@ class MeeGoNotificationListener : NotificationListenerService() {
 
     private var mediaSessionManager: MediaSessionManager? = null
     private lateinit var iconEngine: IconPackEngine
-    private val pkgSquircleCache = ConcurrentHashMap<String, Bitmap>()
-    private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+    private val pkgSquircleCache = object : LruCache<String, Bitmap>(64) {}
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var syncJob: Job? = null
 
     private val sessionListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
         bindPrimaryController(controllers?.firstOrNull())
@@ -111,13 +133,13 @@ class MeeGoNotificationListener : NotificationListenerService() {
 
     override fun onCreate() {
         super.onCreate()
-        iconEngine = IconPackEngine(applicationContext)
+        iconEngine = MeeGoApplication.instance.iconEngine
     }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
         instance = this
-        syncActiveNotifications()
+        scheduleSync(immediate = true)
         setupMediaSessionListener()
     }
 
@@ -129,9 +151,23 @@ class MeeGoNotificationListener : NotificationListenerService() {
         if (instance === this) instance = null
     }
 
-    override fun onNotificationPosted(sbn: StatusBarNotification?) = syncActiveNotifications()
+    override fun onDestroy() {
+        syncJob?.cancel()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
 
-    override fun onNotificationRemoved(sbn: StatusBarNotification?) = syncActiveNotifications()
+    override fun onNotificationPosted(sbn: StatusBarNotification?) = scheduleSync()
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) = scheduleSync()
+
+    private fun scheduleSync(immediate: Boolean = false) {
+        syncJob?.cancel()
+        syncJob = serviceScope.launch {
+            if (!immediate) delay(SYNC_DEBOUNCE_MS)
+            syncActiveNotifications()
+        }
+    }
 
     private fun setupMediaSessionListener() {
         val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
@@ -184,6 +220,10 @@ class MeeGoNotificationListener : NotificationListenerService() {
     private fun syncActiveNotifications() {
         val raw = runCatching { activeNotifications }.getOrNull() ?: return
         val pm = packageManager
+        val now = System.currentTimeMillis()
+        dismissedTombstones.entries.removeIf { it.value < now }
+
+        val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
         val existingReplies = _notifications.value.associate { it.key to it.replies }
 
         replyActions.clear()
@@ -193,7 +233,8 @@ class MeeGoNotificationListener : NotificationListenerService() {
                 val flags = sbn.notification.flags
                 val isSummary = (flags and Notification.FLAG_GROUP_SUMMARY) != 0
                 val isSelf = sbn.packageName == packageName
-                !isSummary && !isSelf
+                val tombstoneExpiry = dismissedTombstones[sbn.key]
+                !isSummary && !isSelf && (tombstoneExpiry == null || tombstoneExpiry < now)
             }
             .sortedByDescending { it.postTime }
             .mapNotNull { sbn ->
@@ -257,14 +298,14 @@ class MeeGoNotificationListener : NotificationListenerService() {
     }
 
     private fun resolvePackageSquircleIcon(pkg: String, notification: Notification): Bitmap? {
-        pkgSquircleCache[pkg]?.let { return it }
+        pkgSquircleCache.get(pkg)?.let { return it }
         val appDrawable = runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull()
             ?: runCatching { notification.smallIcon?.loadDrawable(this) }.getOrNull()
             ?: return null
 
         val squircle = runCatching { iconEngine.renderSquircleBitmap(appDrawable) }.getOrNull()
         if (squircle != null) {
-            pkgSquircleCache[pkg] = squircle
+            pkgSquircleCache.put(pkg, squircle)
         }
         return squircle
     }
@@ -276,14 +317,13 @@ class MeeGoNotificationListener : NotificationListenerService() {
         if (iconBitmap != null) return iconBitmap
 
         @Suppress("DEPRECATION")
-        val legacy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             extras.getParcelable(Notification.EXTRA_LARGE_ICON, Bitmap::class.java)
                 ?: extras.getParcelable(Notification.EXTRA_LARGE_ICON, Icon::class.java)
                     ?.loadDrawable(this)?.let { drawableToBitmap(it, 128) }
         } else {
             extras.getParcelable(Notification.EXTRA_LARGE_ICON) as? Bitmap
         }
-        return legacy
     }
 
     private fun extractPicture(extras: Bundle): Bitmap? {
@@ -296,7 +336,12 @@ class MeeGoNotificationListener : NotificationListenerService() {
         if (rawBitmap != null) return downscaleIfNeeded(rawBitmap, 640)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val icon = extras.getParcelable(Notification.EXTRA_PICTURE_ICON, Icon::class.java)
+            @Suppress("DEPRECATION")
+            val icon = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                extras.getParcelable(Notification.EXTRA_PICTURE_ICON, Icon::class.java)
+            } else {
+                extras.getParcelable(Notification.EXTRA_PICTURE_ICON) as? Icon
+            }
             val drawable = runCatching { icon?.loadDrawable(this) }.getOrNull()
             if (drawable != null) return drawableToBitmap(drawable, 480)
         }

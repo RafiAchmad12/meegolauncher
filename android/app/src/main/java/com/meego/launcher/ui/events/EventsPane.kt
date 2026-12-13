@@ -1,10 +1,6 @@
 package com.meego.launcher.ui.events
 
-import android.app.ActivityOptions
-import android.app.PendingIntent
-import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
@@ -55,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import com.meego.launcher.data.AppRepository
 import com.meego.launcher.domain.model.MediaPlaybackState
 import com.meego.launcher.domain.model.MeeGoNotificationItem
+import com.meego.launcher.engine.IntentLauncher
 import com.meego.launcher.service.MeeGoNotificationListener
 import com.meego.launcher.ui.components.HarmattanListScrollbar
 import com.meego.launcher.ui.components.SquircleShape
@@ -231,7 +228,7 @@ fun EventsPane(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable { sendNotificationIntent(context, sys.contentIntent) }
+                                            .clickable { IntentLauncher.sendNotificationIntent(context, sys.contentIntent) }
                                             .padding(vertical = 2.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
@@ -285,7 +282,10 @@ fun EventsPane(
                     BorderlessNotificationRow(
                         item = item,
                         onLaunch = {
-                            val sent = sendNotificationIntent(context, item.contentIntent)
+                            if (!item.isOngoing) {
+                                onDismissNotification(item.key)
+                            }
+                            val sent = IntentLauncher.sendNotificationIntent(context, item.contentIntent)
                             if (!sent) appRepository.launchPackage(item.packageName)
                         },
                         onDismiss = {
@@ -304,23 +304,6 @@ fun EventsPane(
             modifier = Modifier.fillMaxSize(),
         )
     }
-}
-
-private fun sendNotificationIntent(context: Context, intent: PendingIntent?): Boolean {
-    if (intent == null) return false
-    return runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val opts = ActivityOptions.makeBasic()
-                .setPendingIntentBackgroundActivityStartMode(
-                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
-                )
-                .toBundle()
-            intent.send(context, 0, null, null, null, null, opts)
-        } else {
-            intent.send()
-        }
-        true
-    }.getOrDefault(false)
 }
 
 @Composable

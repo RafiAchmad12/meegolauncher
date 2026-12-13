@@ -29,9 +29,12 @@ import com.meego.launcher.service.MeeGoNotificationListener
 import com.meego.launcher.service.MeeGoSystemOverlayService
 import com.meego.launcher.ui.settings.MeeGoPreferences
 import com.meego.launcher.ui.theme.MeeGoTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -110,7 +113,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         _isForeground.value = true
         hideSystemBars()
-        refreshSystemIntegrationFlags()
+        refreshSystemIntegrationFlagsAsync()
         appRepository.refreshOpenTasks()
     }
 
@@ -166,32 +169,43 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun refreshSystemIntegrationFlags() {
-        val enabledNotifs = Settings.Secure.getString(
-            contentResolver,
-            "enabled_notification_listeners",
-        ).orEmpty()
-        val notifComponent = ComponentName(this, MeeGoNotificationListener::class.java).flattenToString()
-        notificationAccessEnabled = enabledNotifs.contains(notifComponent)
+    private fun refreshSystemIntegrationFlagsAsync() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val enabledNotifs = Settings.Secure.getString(
+                contentResolver,
+                "enabled_notification_listeners",
+            ).orEmpty()
+            val notifComponent = ComponentName(this@MainActivity, MeeGoNotificationListener::class.java).flattenToString()
+            val notifOk = enabledNotifs.contains(notifComponent)
 
-        val enabledA11y = Settings.Secure.getString(
-            contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-        ).orEmpty()
-        val a11yComponent = ComponentName(this, MeeGoSystemOverlayService::class.java).flattenToString()
-        accessibilityOverlayEnabled = enabledA11y.contains(a11yComponent)
+            val enabledA11y = Settings.Secure.getString(
+                contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            ).orEmpty()
+            val a11yComponent = ComponentName(this@MainActivity, MeeGoSystemOverlayService::class.java).flattenToString()
+            val a11yOk = enabledA11y.contains(a11yComponent)
 
-        val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-        @Suppress("DEPRECATION")
-        val mode = appOps.unsafeCheckOpNoThrow(
-            AppOpsManager.OPSTR_GET_USAGE_STATS,
-            Process.myUid(),
-            packageName,
-        )
-        usageAccessGranted = mode == AppOpsManager.MODE_ALLOWED
-        writeSettingsGranted = Settings.System.canWrite(this)
-        lockOnWakeEnabled = MeeGoPreferences.isLockOnWakeEnabled(this)
-        edgeSwipeHomeEnabled = MeeGoPreferences.isEdgeSwipeHomeEnabled(this)
-        ShizukuBridge.refreshStatus()
+            val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            @Suppress("DEPRECATION")
+            val mode = appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                packageName,
+            )
+            val usageOk = mode == AppOpsManager.MODE_ALLOWED
+            val writeOk = Settings.System.canWrite(this@MainActivity)
+            val lockWake = MeeGoPreferences.isLockOnWakeEnabled(this@MainActivity)
+            val edgeHome = MeeGoPreferences.isEdgeSwipeHomeEnabled(this@MainActivity)
+            ShizukuBridge.refreshStatus()
+
+            withContext(Dispatchers.Main.immediate) {
+                notificationAccessEnabled = notifOk
+                accessibilityOverlayEnabled = a11yOk
+                usageAccessGranted = usageOk
+                writeSettingsGranted = writeOk
+                lockOnWakeEnabled = lockWake
+                edgeSwipeHomeEnabled = edgeHome
+            }
+        }
     }
 }

@@ -1,8 +1,6 @@
 package com.meego.launcher.ui.lock
 
-import android.app.ActivityOptions
 import android.app.KeyguardManager
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -61,6 +59,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +75,7 @@ import com.meego.launcher.data.SystemController
 import com.meego.launcher.domain.model.MeeGoAppItem
 import com.meego.launcher.domain.model.MeeGoNotificationItem
 import com.meego.launcher.engine.IconPackEngine
+import com.meego.launcher.engine.IntentLauncher
 import com.meego.launcher.service.MeeGoNotificationListener
 import com.meego.launcher.ui.components.SquircleAppIcon
 import com.meego.launcher.ui.components.SquircleShape
@@ -179,7 +179,10 @@ class MeeGoLockActivity : ComponentActivity() {
                     },
                     onUnlockToNotification = { notif ->
                         unlockAndRun {
-                            val opened = sendNotificationPendingIntent(this, notif.contentIntent)
+                            if (!notif.isOngoing) {
+                                MeeGoNotificationListener.dismissNotification(notif.key)
+                            }
+                            val opened = IntentLauncher.sendNotificationIntent(this, notif.contentIntent)
                             if (!opened) {
                                 appRepository.launchPackage(notif.packageName)
                             }
@@ -267,23 +270,6 @@ class MeeGoLockActivity : ComponentActivity() {
     }
 }
 
-private fun sendNotificationPendingIntent(context: Context, intent: PendingIntent?): Boolean {
-    if (intent == null) return false
-    return runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val opts = ActivityOptions.makeBasic()
-                .setPendingIntentBackgroundActivityStartMode(
-                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
-                )
-                .toBundle()
-            intent.send(context, 0, null, null, null, null, opts)
-        } else {
-            intent.send()
-        }
-        true
-    }.getOrDefault(false)
-}
-
 @Composable
 private fun HarmattanBokehLockScreen(
     resetGeneration: Int,
@@ -294,10 +280,15 @@ private fun HarmattanBokehLockScreen(
     onUnlockToNotification: (MeeGoNotificationItem) -> Unit,
     onLaunchShortcut: (MeeGoAppItem) -> Unit,
 ) {
+    val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
+    val screenWidthPx = remember(context) { context.resources.displayMetrics.widthPixels.toFloat() }
+    val screenHeightPx = remember(context) { context.resources.displayMetrics.heightPixels.toFloat() }
+    val sheetExitXPx = remember(screenWidthPx) { screenWidthPx * 1.15f }
+    val sheetExitYPx = remember(screenHeightPx) { -(screenHeightPx * 1.1f) }
     val unlockThresholdPx = remember(density) { with(density) { 112.dp.toPx() } }
     val peekShelfHeightPx = remember(density) { with(density) { 108.dp.toPx() } }
     val peekMinDragPx = remember(density) { with(density) { 44.dp.toPx() } }
@@ -447,8 +438,8 @@ private fun HarmattanBokehLockScreen(
                                     abs(dx) > unlockThresholdPx -> {
                                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                         sheetX.animateTo(
-                                            if (dx >= 0) 950f else -950f,
-                                            tween(180, easing = FastOutSlowInEasing),
+                                            if (dx >= 0) sheetExitXPx else -sheetExitXPx,
+                                            tween(170, easing = FastOutSlowInEasing),
                                         )
                                         onUnlockToHome(1)
                                     }
@@ -457,8 +448,8 @@ private fun HarmattanBokehLockScreen(
                                     dy < -fullUpUnlockPx -> {
                                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                         sheetY.animateTo(
-                                            -1600f,
-                                            tween(180, easing = FastOutSlowInEasing),
+                                            sheetExitYPx,
+                                            tween(170, easing = FastOutSlowInEasing),
                                         )
                                         onUnlockToHome(1)
                                     }
@@ -611,9 +602,11 @@ private fun SwipeableLockNotificationRow(
     resetGeneration: Int,
     onSwipeRightOpen: () -> Unit,
 ) {
+    val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val rowExitXPx = remember(context) { context.resources.displayMetrics.widthPixels * 1.15f }
     val openThresholdPx = remember(density) { with(density) { 96.dp.toPx() } }
     val flickVelocityPx = remember(density) { with(density) { 550.dp.toPx() } }
 
@@ -670,8 +663,8 @@ private fun SwipeableLockNotificationRow(
                                     if (curX >= openThresholdPx || (curX >= openThresholdPx * 0.35f && vx > flickVelocityPx)) {
                                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                         rowDragX.animateTo(
-                                            960f,
-                                            tween(160, easing = FastOutSlowInEasing),
+                                            rowExitXPx,
+                                            tween(150, easing = FastOutSlowInEasing),
                                         )
                                         onSwipeRightOpen()
                                     } else {

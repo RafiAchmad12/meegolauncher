@@ -32,9 +32,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -74,6 +76,8 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -109,12 +113,15 @@ fun ApplicationsPane(
     onOpenSettings: () -> Unit,
 ) {
     val view = LocalView.current
+    val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
     val columns = if (configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) 6 else 4
 
     var searchVisible by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var imeWasVisibleDuringSearch by remember { mutableStateOf(false) }
     var rearrangeMode by remember { mutableStateOf(false) }
     var draggingAppId by remember { mutableStateOf<String?>(null) }
     var dragTranslation by remember { mutableStateOf(Offset.Zero) }
@@ -122,10 +129,28 @@ fun ApplicationsPane(
 
     val gridState = rememberLazyGridState()
     val searchFocusRequester = remember { FocusRequester() }
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
     LaunchedEffect(searchVisible) {
         if (searchVisible) {
+            imeWasVisibleDuringSearch = false
             searchFocusRequester.requestFocus()
+        } else {
+            imeWasVisibleDuringSearch = false
+            focusManager.clearFocus(force = true)
+        }
+    }
+
+    // Automatically unfocus and collapse the Search bar when the user dismisses the keyboard
+    LaunchedEffect(searchVisible, isImeVisible) {
+        if (!searchVisible) return@LaunchedEffect
+        if (isImeVisible) {
+            imeWasVisibleDuringSearch = true
+        } else if (imeWasVisibleDuringSearch) {
+            imeWasVisibleDuringSearch = false
+            focusManager.clearFocus(force = true)
+            searchQuery = ""
+            searchVisible = false
         }
     }
 
