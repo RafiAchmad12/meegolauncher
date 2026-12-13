@@ -7,6 +7,7 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -268,7 +269,12 @@ fun OpenAppsPane(
                                     closeMode = true
                                 },
                                 onDismiss = { onDismissTask(task.id) },
-                                modifier = Modifier.animateItem(),
+                                modifier = Modifier.animateItem(
+                                    placementSpec = spring(
+                                        dampingRatio = 0.88f,
+                                        stiffness = Spring.StiffnessMedium,
+                                    ),
+                                ),
                             )
                         }
                     }
@@ -346,9 +352,13 @@ private fun EdgeToEdgeTaskCard(
 ) {
     val scope = rememberCoroutineScope()
     val view = LocalView.current
+    val context = LocalContext.current
     val density = LocalDensity.current
-    val flickThresholdPxPerSec = remember(density) { with(density) { -1000.dp.toPx() } }
+    val screenHeightPx = remember(context) { context.resources.displayMetrics.heightPixels.toFloat() }
+    val dismissDistancePx = remember(density) { with(density) { -72.dp.toPx() } }
+    val flickThresholdPxPerSec = remember(density) { with(density) { -650.dp.toPx() } }
     val cascadeOffsetPx = remember(density) { with(density) { -80.dp.toPx() } }
+    val dismissExitTargetPx = remember(screenHeightPx) { -(screenHeightPx * 0.52f) }
 
     val dragY = remember(task.id) { Animatable(0f) }
     val cascadeAlpha = remember(task.id) { Animatable(1f) }
@@ -418,9 +428,12 @@ private fun EdgeToEdgeTaskCard(
                                 val vy = velocityTracker.calculateVelocity().y
                                 val currentY = dragY.value
                                 scope.launch {
-                                    if (currentY < -95f || (currentY < -24f && vy < flickThresholdPxPerSec)) {
+                                    if (currentY <= dismissDistancePx || (currentY < -20f && vy < flickThresholdPxPerSec)) {
                                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        dragY.animateTo(-750f, tween(150, easing = MeeGoMotion.MeeGoDecelerateEasing))
+                                        dragY.animateTo(
+                                            dismissExitTargetPx,
+                                            tween(105, easing = FastOutLinearInEasing),
+                                        )
                                         onDismiss()
                                     } else {
                                         dragY.animateTo(0f, MeeGoMotion.harmattanSpring())
@@ -610,7 +623,10 @@ private fun EdgeToEdgeTaskCard(
                     .clickable {
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         scope.launch {
-                            dragY.animateTo(-420f, tween(150, easing = MeeGoMotion.MeeGoDecelerateEasing))
+                            dragY.animateTo(
+                                dismissExitTargetPx,
+                                tween(105, easing = FastOutLinearInEasing),
+                            )
                             onDismiss()
                         }
                     },

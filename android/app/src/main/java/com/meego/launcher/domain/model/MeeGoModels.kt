@@ -55,8 +55,6 @@ data class OpenAppTask(
     val id: String,
     val packageName: String,
     val appName: String,
-    val previewTitle: String,
-    val previewDetail: String,
     val lastActiveLabel: String,
     val lastUsedMillis: Long,
 )

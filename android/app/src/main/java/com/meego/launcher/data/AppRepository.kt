@@ -2,6 +2,7 @@ package com.meego.launcher.data
 
 import android.app.ActivityManager
 import android.app.ActivityOptions
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
@@ -32,9 +33,20 @@ class AppRepository(
     private val context: Context,
     private val scope: CoroutineScope,
 ) {
+    companion object {
+        private const val PREFS_NAME = "meego_launcher_prefs"
+        private const val KEY_PINNED_APPS = "pinned_apps"
+        private const val KEY_CUSTOM_ORDER = "custom_app_order"
+        private const val KEY_DISMISSED_TASKS = "dismissed_task_timestamps"
+        private const val USAGE_LOOKBACK_MS = 1000L * 60 * 60 * 12
+        private const val DISMISS_RETENTION_MS = 1000L * 60 * 60 * 24
+        private const val DISMISS_GRACE_MS = 1500L
+        private const val MAX_OPEN_TASKS = 12
+    }
+
     private val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
     private val packageManager = context.packageManager
-    private val prefs = context.getSharedPreferences("meego_launcher_prefs", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _apps = MutableStateFlow<List<MeeGoAppItem>>(emptyList())
     val apps: StateFlow<List<MeeGoAppItem>> = _apps.asStateFlow()
@@ -54,20 +66,17 @@ class AppRepository(
     }
 
     init {
+        loadDismissedTimestamps()
         launcherApps.registerCallback(callback)
         reloadApps()
-    }
-
-    fun dispose() {
-        runCatching { launcherApps.unregisterCallback(callback) }
     }
 
     fun getActivityInfo(appId: String): LauncherActivityInfo? = activityInfoMap[appId]
 
     fun reloadApps() {
         scope.launch(Dispatchers.IO) {
-            val pinnedIds = prefs.getStringSet("pinned_apps", emptySet()).orEmpty()
-            val savedOrder = prefs.getString("custom_app_order", "")
+            val pinnedIds = prefs.getStringSet(KEY_PINNED_APPS, emptySet()).orEmpty()
+            val savedOrder = prefs.getString(KEY_CUSTOM_ORDER, "")
                 ?.split("|")
                 ?.filter { it.isNotBlank() }
                 .orEmpty()
@@ -125,11 +134,9 @@ class AppRepository(
         _apps.value = list
         val serialized = list.joinToString("|") { it.id }
         scope.launch(Dispatchers.IO) {
-            prefs.edit().putString("custom_app_order", serialized).apply()
+            prefs.edit().putString(KEY_CUSTOM_ORDER, serialized).apply()
         }
     }
-
-    fun swapAppsOrder(fromId: String, toId: String) = moveApp(fromId, toId)
 
     fun refreshOpenTasks() {
         scope.launch(Dispatchers.IO) {
@@ -137,48 +144,70 @@ class AppRepository(
         }
     }
 
+    /**
+     * Queries exact millisecond-accurate ACTIVITY_RESUMED events via UsageEvents (rather than coarse
+     * daily UsageStats buckets) so dismissed apps NEVER resurrect from background wakes or stale stats.
+     */
     private suspend fun refreshOpenTasksInternal(allApps: List<MeeGoAppItem>) = withContext(Dispatchers.IO) {
         val appByPkg = allApps.associateBy { it.packageName }
         val usageStatsManager = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
         val now = System.currentTimeMillis()
-        val stats = usageStatsManager
-            ?.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 1000L * 60 * 60 * 12, now)
-            .orEmpty()
-            .filter {
-                val dismissedAt = dismissedTaskTimestamps[it.packageName] ?: 0L
-                it.lastTimeUsed > 0L &&
-                    it.lastTimeUsed > dismissedAt &&
-                    it.packageName != context.packageName &&
-                    appByPkg.containsKey(it.packageName)
+
+        val lastResumedByPkg = HashMap<String, Long>()
+        runCatching {
+            val events = usageStatsManager?.queryEvents(now - USAGE_LOOKBACK_MS, now) ?: return@runCatching
+            val event = UsageEvents.Event()
+            @Suppress("DEPRECATION")
+            val legacyForeground = UsageEvents.Event.MOVE_TO_FOREGROUND
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                val type = event.eventType
+                if (type == UsageEvents.Event.ACTIVITY_RESUMED || type == legacyForeground) {
+                    val pkg = event.packageName ?: continue
+                    if (pkg == context.packageName || !appByPkg.containsKey(pkg)) continue
+                    val prev = lastResumedByPkg[pkg] ?: 0L
+                    if (event.timeStamp > prev) {
+                        lastResumedByPkg[pkg] = event.timeStamp
+                    }
+                }
             }
-            .sortedByDescending { it.lastTimeUsed }
-            .distinctBy { it.packageName }
-            .take(12)
+        }
 
         val merged = LinkedHashMap<String, OpenAppTask>()
         for (existing in _openTasks.value) {
             val dismissedAt = dismissedTaskTimestamps[existing.packageName] ?: 0L
             if (existing.lastUsedMillis > dismissedAt) {
-                merged[existing.packageName] = existing
-            }
-        }
-        for (s in stats) {
-            val app = appByPkg[s.packageName] ?: continue
-            val existing = merged[s.packageName]
-            if (existing == null || s.lastTimeUsed > existing.lastUsedMillis) {
-                merged[s.packageName] = OpenAppTask(
-                    id = "task_${app.packageName}",
-                    packageName = app.packageName,
-                    appName = app.label,
-                    previewTitle = app.label,
-                    previewDetail = app.packageName,
-                    lastActiveLabel = formatAge(now - s.lastTimeUsed),
-                    lastUsedMillis = s.lastTimeUsed,
+                merged[existing.packageName] = existing.copy(
+                    lastActiveLabel = formatAge(now - existing.lastUsedMillis),
                 )
             }
         }
 
-        _openTasks.value = merged.values.sortedByDescending { it.lastUsedMillis }
+        lastResumedByPkg.entries
+            .asSequence()
+            .filter { (pkg, ts) ->
+                val dismissedAt = dismissedTaskTimestamps[pkg] ?: 0L
+                ts > 0L && ts > dismissedAt
+            }
+            .sortedByDescending { it.value }
+            .take(MAX_OPEN_TASKS)
+            .forEach { (pkg, ts) ->
+                val app = appByPkg[pkg] ?: return@forEach
+                val existing = merged[pkg]
+                if (existing == null || ts > existing.lastUsedMillis) {
+                    merged[pkg] = OpenAppTask(
+                        id = "task_${app.packageName}",
+                        packageName = app.packageName,
+                        appName = app.label,
+                        lastActiveLabel = formatAge(now - ts),
+                        lastUsedMillis = ts,
+                    )
+                }
+            }
+
+        _openTasks.value = merged.values
+            .sortedByDescending { it.lastUsedMillis }
+            .take(MAX_OPEN_TASKS)
     }
 
     fun launchApp(
@@ -186,7 +215,9 @@ class AppRepository(
         sourceView: View? = null,
         sourceBounds: Rect? = null,
     ) {
-        dismissedTaskTimestamps.remove(app.packageName)
+        if (dismissedTaskTimestamps.remove(app.packageName) != null) {
+            persistDismissedTimestampsAsync()
+        }
         val optsBundle = if (sourceView != null && sourceBounds != null &&
             sourceBounds.width() > 0 && sourceBounds.height() > 0
         ) {
@@ -213,8 +244,16 @@ class AppRepository(
         sourceView: View? = null,
         sourceBounds: Rect? = null,
     ) {
-        val match = _apps.value.firstOrNull { it.packageName == packageName } ?: return
-        launchApp(match, sourceView, sourceBounds)
+        val match = _apps.value.firstOrNull { it.packageName == packageName }
+        if (match != null) {
+            launchApp(match, sourceView, sourceBounds)
+        } else {
+            runCatching {
+                packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }?.let { context.startActivity(it) }
+            }
+        }
     }
 
     private fun recordTaskLaunch(app: MeeGoAppItem) {
@@ -223,19 +262,19 @@ class AppRepository(
             id = "task_${app.packageName}",
             packageName = app.packageName,
             appName = app.label,
-            previewTitle = app.label,
-            previewDetail = app.packageName,
             lastActiveLabel = "Just now",
             lastUsedMillis = now,
         )
-        _openTasks.value = listOf(newTask) + _openTasks.value.filterNot { it.packageName == app.packageName }
+        _openTasks.value = (listOf(newTask) + _openTasks.value.filterNot { it.packageName == app.packageName })
+            .take(MAX_OPEN_TASKS)
     }
 
     fun dismissTask(taskId: String) {
         val target = _openTasks.value.firstOrNull { it.id == taskId } ?: return
-        dismissedTaskTimestamps[target.packageName] = System.currentTimeMillis()
+        dismissedTaskTimestamps[target.packageName] = System.currentTimeMillis() + DISMISS_GRACE_MS
         _openTasks.value = _openTasks.value.filterNot { it.id == taskId }
         TaskSnapshotCache.remove(target.packageName)
+        persistDismissedTimestampsAsync()
         scope.launch(Dispatchers.IO) {
             if (!ShizukuBridge.forceStopPackage(target.packageName)) {
                 val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -245,11 +284,12 @@ class AppRepository(
     }
 
     fun clearAllTasks() {
-        val now = System.currentTimeMillis()
+        val stamp = System.currentTimeMillis() + DISMISS_GRACE_MS
         val packages = _openTasks.value.map { it.packageName }
-        packages.forEach { dismissedTaskTimestamps[it] = now }
+        packages.forEach { dismissedTaskTimestamps[it] = stamp }
         _openTasks.value = emptyList()
         TaskSnapshotCache.clear()
+        persistDismissedTimestampsAsync()
         scope.launch(Dispatchers.IO) {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             packages.forEach { pkg ->
@@ -260,11 +300,30 @@ class AppRepository(
         }
     }
 
-    fun togglePin(appId: String) {
-        val current = prefs.getStringSet("pinned_apps", emptySet()).orEmpty().toMutableSet()
-        if (current.contains(appId)) current.remove(appId) else current.add(appId)
-        prefs.edit().putStringSet("pinned_apps", current).apply()
-        reloadApps()
+    private fun loadDismissedTimestamps() {
+        val cutoff = System.currentTimeMillis() - DISMISS_RETENTION_MS
+        val raw = prefs.getString(KEY_DISMISSED_TASKS, "").orEmpty()
+        if (raw.isBlank()) return
+        raw.split("|").forEach { entry ->
+            val sep = entry.indexOf('=')
+            if (sep > 0) {
+                val pkg = entry.substring(0, sep)
+                val ts = entry.substring(sep + 1).toLongOrNull() ?: 0L
+                if (ts > cutoff) {
+                    dismissedTaskTimestamps[pkg] = ts
+                }
+            }
+        }
+    }
+
+    private fun persistDismissedTimestampsAsync() {
+        val cutoff = System.currentTimeMillis() - DISMISS_RETENTION_MS
+        val snapshot = dismissedTaskTimestamps.entries
+            .filter { it.value > cutoff }
+            .joinToString("|") { "${it.key}=${it.value}" }
+        scope.launch(Dispatchers.IO) {
+            prefs.edit().putString(KEY_DISMISSED_TASKS, snapshot).apply()
+        }
     }
 
     fun openAppInfo(packageName: String) {
