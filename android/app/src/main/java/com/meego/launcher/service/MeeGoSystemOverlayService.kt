@@ -2,7 +2,10 @@ package com.meego.launcher.service
 
 import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.PixelFormat
 import android.view.Gravity
 import android.view.WindowManager
@@ -15,6 +18,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,7 +49,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,10 +71,15 @@ import com.meego.launcher.data.SystemController
 import com.meego.launcher.domain.model.QuickSettingsState
 import com.meego.launcher.domain.model.RingerModeState
 import com.meego.launcher.ui.home.MainActivity
+import com.meego.launcher.ui.lock.MeeGoLockActivity
+import com.meego.launcher.ui.settings.MeeGoPreferences
 import com.meego.launcher.ui.theme.MeeGoColors
 import com.meego.launcher.ui.theme.MeeGoTheme
 import com.meego.launcher.ui.theme.MeeGoTypography
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -79,12 +91,31 @@ import java.util.Locale
 @SuppressLint("AccessibilityPolicy")
 class MeeGoSystemOverlayService : AccessibilityService() {
 
+    companion object {
+        private val _overlayHeightPx = MutableStateFlow(0)
+        val overlayHeightPx: StateFlow<Int> = _overlayHeightPx.asStateFlow()
+    }
+
     private lateinit var windowManager: WindowManager
     private lateinit var systemController: SystemController
     private var overlayView: ComposeView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var lifecycleOwner: OverlayLifecycleOwner? = null
-    private var statusBarHeightPx: Int = 96
+    private var statusBarHeightPx: Int = 64
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_ON &&
+                MeeGoPreferences.isLockOnWakeEnabled(this@MeeGoSystemOverlayService)
+            ) {
+                startActivity(
+                    Intent(this@MeeGoSystemOverlayService, MeeGoLockActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    },
+                )
+            }
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -93,9 +124,13 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         systemController = SystemController(this)
 
         val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
-        if (resId > 0) {
-            statusBarHeightPx = resources.getDimensionPixelSize(resId).coerceAtLeast(72)
-        }
+        val sysBarPx = if (resId > 0) resources.getDimensionPixelSize(resId) else 64
+        val cutoutPx = runCatching {
+            windowManager.currentWindowMetrics.windowInsets
+                .displayCutout?.safeInsetTop ?: 0
+        }.getOrDefault(0)
+        statusBarHeightPx = maxOf(sysBarPx, cutoutPx, 56)
+        _overlayHeightPx.value = statusBarHeightPx
 
         val owner = OverlayLifecycleOwner().also {
             it.performRestore()
@@ -129,11 +164,19 @@ class MeeGoSystemOverlayService : AccessibilityService() {
                         systemController = systemController,
                         onCurtainExpandedChange = { expanded -> updateOverlayBounds(expanded) },
                         onOpenEvents = {
-                            val intent = Intent(this@MeeGoSystemOverlayService, MainActivity::class.java).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                putExtra("open_pane", 0)
-                            }
-                            startActivity(intent)
+                            startActivity(
+                                Intent(this@MeeGoSystemOverlayService, MainActivity::class.java).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                    putExtra("open_pane", 0)
+                                },
+                            )
+                        },
+                        onOpenGlance = {
+                            startActivity(
+                                Intent(this@MeeGoSystemOverlayService, MeeGoLockActivity::class.java).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                },
+                            )
                         },
                     )
                 }
@@ -141,6 +184,7 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         }
         overlayView = composeView
         runCatching { windowManager.addView(composeView, params) }
+        runCatching { registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_ON)) }
     }
 
     private fun updateOverlayBounds(expanded: Boolean) {
@@ -162,16 +206,16 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         runCatching { windowManager.updateViewLayout(view, params) }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Intentionally empty (accessibilityEventTypes = 0) for 0% idle CPU.
-    }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
         super.onDestroy()
+        runCatching { unregisterReceiver(screenReceiver) }
         overlayView?.let { runCatching { windowManager.removeView(it) } }
         lifecycleOwner?.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        _overlayHeightPx.value = 0
         overlayView = null
         lifecycleOwner = null
     }
@@ -200,6 +244,7 @@ private fun MeeGoOverlayHost(
     systemController: SystemController,
     onCurtainExpandedChange: (Boolean) -> Unit,
     onOpenEvents: () -> Unit,
+    onOpenGlance: () -> Unit,
 ) {
     var curtainOpen by remember { mutableStateOf(false) }
     var quickState by remember { mutableStateOf(QuickSettingsState()) }
@@ -208,6 +253,10 @@ private fun MeeGoOverlayHost(
     val notifications by MeeGoNotificationListener.notifications.collectAsState()
 
     val clockFormatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val density = LocalDensity.current
+    val exactBarHeightDp = remember(statusBarHeightPx, density) {
+        with(density) { statusBarHeightPx.toDp() }
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -229,21 +278,20 @@ private fun MeeGoOverlayHost(
     val unread = remember(notifications) { notifications.filter { it.isUnread } }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Resting #000000 Status Bar Strip
+        // Resting #000000 Status Bar Strip (exact pixel match, cutout-aware left/right split)
         if (!curtainOpen) {
             var dragAccumulator by remember { mutableFloatStateOf(0f) }
-            val barHeightDp = (statusBarHeightPx / 2.6f).coerceIn(26f, 40f).dp
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(barHeightDp)
+                    .height(exactBarHeightDp)
                     .background(MeeGoColors.BackgroundPrimary)
                     .pointerInput(Unit) {
                         detectVerticalDragGestures(
                             onDragEnd = { dragAccumulator = 0f },
                             onVerticalDrag = { _, dragAmount ->
                                 dragAccumulator += dragAmount
-                                if (dragAccumulator > 28f) {
+                                if (dragAccumulator > 20f) {
                                     curtainOpen = true
                                     dragAccumulator = 0f
                                 }
@@ -251,13 +299,14 @@ private fun MeeGoOverlayHost(
                         )
                     }
                     .clickable { curtainOpen = true }
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
+                // Left of center camera cutout
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     BasicText(
                         text = if (quickState.wifiEnabled) "Wi-Fi" else "5G",
@@ -266,6 +315,15 @@ private fun MeeGoOverlayHost(
                             fontSize = 11.sp,
                         ),
                     )
+                    if (quickState.bluetoothEnabled) {
+                        BasicText(
+                            text = "BT",
+                            style = MeeGoTypography.SectionLabel.copy(
+                                color = MeeGoColors.TextSecondary,
+                                fontSize = 10.sp,
+                            ),
+                        )
+                    }
                     if (unread.isNotEmpty()) {
                         Box(
                             modifier = Modifier
@@ -276,9 +334,10 @@ private fun MeeGoOverlayHost(
                     }
                 }
 
+                // Right of center camera cutout
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     if (quickState.ringer == RingerModeState.SILENT) {
                         BasicText(
@@ -345,10 +404,43 @@ private fun MeeGoOverlayHost(
                             RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
                         )
                         .clickable(enabled = false) {}
-                        .padding(top = 42.dp, start = 16.dp, end = 16.dp, bottom = 14.dp),
+                        .padding(
+                            top = exactBarHeightDp + 10.dp,
+                            start = 16.dp,
+                            end = 16.dp,
+                            bottom = 14.dp,
+                        ),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    // 4 Quick Toggles
+                    // Curtain Top Header (Clock, Battery, Glance Shortcut)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BasicText(
+                            text = "$clockText · $batteryPct%",
+                            style = MeeGoTypography.PaneTitle.copy(fontSize = 18.sp),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(MeeGoColors.SurfaceCard)
+                                .border(1.dp, MeeGoColors.BorderCard, RoundedCornerShape(99.dp))
+                                .clickable {
+                                    curtainOpen = false
+                                    onOpenGlance()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            BasicText(
+                                text = "Glance Lock",
+                                style = MeeGoTypography.AppLabel.copy(color = MeeGoColors.AccentBlue),
+                            )
+                        }
+                    }
+
+                    // Top Row: 4 Quick Toggles
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -391,7 +483,7 @@ private fun MeeGoOverlayHost(
                         )
                     }
 
-                    // Brightness Control Bar
+                    // Continuous Draggable N9 Brightness Slider
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -406,35 +498,15 @@ private fun MeeGoOverlayHost(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             BasicText("Display Brightness", style = MeeGoTypography.CardBody)
-                            BasicText(
-                                "${quickState.brightnessPercent}%",
-                                style = MeeGoTypography.AppLabel,
-                            )
+                            BasicText("${quickState.brightnessPercent}%", style = MeeGoTypography.AppLabel)
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            listOf(25, 50, 75, 100).forEach { pct ->
-                                val selected = kotlin.math.abs(quickState.brightnessPercent - pct) <= 13
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(
-                                            if (selected) MeeGoColors.AccentBlue else Color(0xFF1F1F1F),
-                                        )
-                                        .clickable {
-                                            quickState = quickState.copy(brightnessPercent = pct)
-                                            systemController.setBrightnessPercent(pct)
-                                        }
-                                        .padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    BasicText("$pct%", style = MeeGoTypography.AppLabel)
-                                }
-                            }
-                        }
+                        ContinuousBrightnessSlider(
+                            percent = quickState.brightnessPercent,
+                            onPercentChange = { pct ->
+                                quickState = quickState.copy(brightnessPercent = pct)
+                                systemController.setBrightnessPercent(pct)
+                            },
+                        )
                     }
 
                     // Compact Unread Notifications Mirror
@@ -461,7 +533,7 @@ private fun MeeGoOverlayHost(
                         BasicText(
                             text = "All caught up",
                             style = MeeGoTypography.CardBody,
-                            modifier = Modifier.padding(vertical = 6.dp),
+                            modifier = Modifier.padding(vertical = 4.dp),
                         )
                     } else {
                         unread.take(3).forEach { item ->
@@ -499,7 +571,7 @@ private fun MeeGoOverlayHost(
                         }
                     }
 
-                    // Handle Pill
+                    // Drag-up Handle
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -517,6 +589,51 @@ private fun MeeGoOverlayHost(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ContinuousBrightnessSlider(
+    percent: Int,
+    onPercentChange: (Int) -> Unit,
+) {
+    var widthPx by remember { mutableFloatStateOf(1f) }
+    val fraction = (percent.coerceIn(5, 100) / 100f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(26.dp)
+            .onSizeChanged { size -> widthPx = size.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val pct = ((offset.x / widthPx) * 100f).toInt().coerceIn(5, 100)
+                    onPercentChange(pct)
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val pct = ((change.position.x / widthPx) * 100f).toInt().coerceIn(5, 100)
+                    onPercentChange(pct)
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(99.dp))
+                .background(Color(0xFF232323)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction)
+                    .height(8.dp)
+                    .background(MeeGoColors.AccentBlue, RoundedCornerShape(99.dp)),
+            )
         }
     }
 }
