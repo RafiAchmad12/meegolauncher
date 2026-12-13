@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.meego.launcher.engine.IntentLauncher
 import com.meego.launcher.engine.ShizukuBridge
 import com.meego.launcher.engine.ShizukuStatus
 import com.meego.launcher.ui.lock.MeeGoLockActivity
@@ -101,9 +102,10 @@ fun HarmattanSettingsOverlay(
                 active = true,
                 onClick = {
                     onDismiss()
-                    context.startActivity(
+                    IntentLauncher.startActivitySafely(
+                        context,
                         Intent(context, MeeGoLockActivity::class.java).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                            addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
                             putExtra(MeeGoLockActivity.EXTRA_IS_PREVIEW, true)
                         },
                     )
@@ -139,10 +141,9 @@ fun HarmattanSettingsOverlay(
                 badge = "Open",
                 active = false,
                 onClick = {
-                    context.startActivity(
-                        Intent(Settings.ACTION_HOME_SETTINGS).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        },
+                    IntentLauncher.startActivitySafely(
+                        context,
+                        Intent(Settings.ACTION_HOME_SETTINGS),
                     )
                 },
             )
@@ -153,10 +154,9 @@ fun HarmattanSettingsOverlay(
                 badge = if (notificationAccessEnabled) "Active" else "Enable",
                 active = notificationAccessEnabled,
                 onClick = {
-                    context.startActivity(
-                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        },
+                    IntentLauncher.startActivitySafely(
+                        context,
+                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
                     )
                 },
             )
@@ -167,10 +167,9 @@ fun HarmattanSettingsOverlay(
                 badge = if (accessibilityOverlayEnabled) "Active" else "Enable",
                 active = accessibilityOverlayEnabled,
                 onClick = {
-                    context.startActivity(
-                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        },
+                    IntentLauncher.startActivitySafely(
+                        context,
+                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
                     )
                 },
             )
@@ -181,10 +180,9 @@ fun HarmattanSettingsOverlay(
                 badge = if (usageAccessGranted) "Active" else "Enable",
                 active = usageAccessGranted,
                 onClick = {
-                    context.startActivity(
-                        Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        },
+                    IntentLauncher.startActivitySafely(
+                        context,
+                        Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS),
                     )
                 },
             )
@@ -195,10 +193,10 @@ fun HarmattanSettingsOverlay(
                 badge = if (writeSettingsGranted) "Active" else "Allow",
                 active = writeSettingsGranted,
                 onClick = {
-                    context.startActivity(
+                    IntentLauncher.startActivitySafely(
+                        context,
                         Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
                             data = Uri.fromParts("package", context.packageName, null)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         },
                     )
                 },
@@ -210,10 +208,10 @@ fun HarmattanSettingsOverlay(
                 badge = "App Info",
                 active = false,
                 onClick = {
-                    context.startActivity(
+                    IntentLauncher.startActivitySafely(
+                        context,
                         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                             data = Uri.fromParts("package", context.packageName, null)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         },
                     )
                 },

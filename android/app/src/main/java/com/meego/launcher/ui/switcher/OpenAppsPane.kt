@@ -83,6 +83,7 @@ import com.meego.launcher.domain.model.MediaPlaybackState
 import com.meego.launcher.domain.model.MeeGoNotificationItem
 import com.meego.launcher.domain.model.OpenAppTask
 import com.meego.launcher.engine.IconPackEngine
+import com.meego.launcher.engine.IntentLauncher
 import com.meego.launcher.engine.TaskSnapshotCache
 import com.meego.launcher.ui.components.HarmattanGridScrollbar
 import com.meego.launcher.ui.components.SquircleAppIcon
@@ -184,10 +185,9 @@ fun OpenAppsPane(
                         .background(MeeGoColors.CardDarkSurface)
                         .border(1.dp, MeeGoColors.NokiaMeeGoBlue, RoundedCornerShape(10.dp))
                         .clickable {
-                            context.startActivity(
-                                Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                },
+                            IntentLauncher.startActivitySafely(
+                                context,
+                                Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS),
                             )
                         }
                         .padding(12.dp),

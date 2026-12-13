@@ -372,6 +372,13 @@ class MeeGoSystemOverlayService : AccessibilityService() {
 
         val isNewForeground = currentForegroundPackage != pkg
         currentForegroundPackage = pkg
+        if (isNewForeground) {
+            if (thirdPartyMenuOpen) {
+                thirdPartyMenuOpen = false
+                updateOverlayBounds(suppressOverlay = false, expanded = false)
+            }
+            MeeGoApplication.instance.appRepository.notifyPackageForegrounded(pkg)
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && (isNewForeground || captureLoopJob?.isActive != true)) {
             captureLoopJob?.cancel()
@@ -492,11 +499,13 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         val view = overlayView ?: return
         syncEdgeStripsVisibility()
         if (suppressOverlay) {
+            view.visibility = View.GONE
             params.width = 0
             params.height = 0
             params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         } else {
+            view.visibility = View.VISIBLE
             params.width = WindowManager.LayoutParams.MATCH_PARENT
             params.height = if (expanded) {
                 WindowManager.LayoutParams.MATCH_PARENT

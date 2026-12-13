@@ -4,8 +4,10 @@ import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherActivityInfo
 import android.content.pm.LauncherApps
@@ -13,11 +15,13 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Process
 import android.os.UserHandle
-import android.provider.Settings
+import android.os.UserManager
 import android.view.View
+import androidx.core.content.ContextCompat
 import com.meego.launcher.domain.model.MeeGoAppItem
 import com.meego.launcher.domain.model.OpenAppTask
 import com.meego.launcher.engine.IconPackEngine
+import com.meego.launcher.engine.IntentLauncher
 import com.meego.launcher.engine.ShizukuBridge
 import com.meego.launcher.engine.TaskSnapshotCache
 import com.meego.launcher.service.MeeGoNotificationListener
@@ -47,6 +51,7 @@ class AppRepository(
     }
 
     private val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
+    private val userManager = context.getSystemService(Context.USER_SERVICE) as? UserManager
     private val packageManager = context.packageManager
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -69,9 +74,29 @@ class AppRepository(
         override fun onPackagesUnavailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) = reloadApps()
     }
 
+    private val profileReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            reloadApps()
+        }
+    }
+
     init {
         loadDismissedTimestamps()
         launcherApps.registerCallback(callback)
+        val profileFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_MANAGED_PROFILE_ADDED)
+            addAction(Intent.ACTION_MANAGED_PROFILE_REMOVED)
+            addAction(Intent.ACTION_MANAGED_PROFILE_AVAILABLE)
+            addAction(Intent.ACTION_MANAGED_PROFILE_UNAVAILABLE)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                profileReceiver,
+                profileFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
         reloadApps()
     }
 
@@ -87,36 +112,52 @@ class AppRepository(
                 .withIndex()
                 .associate { it.value to it.index }
 
-            val user = Process.myUserHandle()
-            val activities = launcherApps.getActivityList(null, user)
+            val primaryUser = Process.myUserHandle()
+            val profiles = runCatching { launcherApps.profiles }
+                .getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+                ?: listOf(primaryUser)
 
-            val items = activities
-                .filter { it.componentName.packageName != context.packageName }
-                .map { info ->
-                    val id = "${info.componentName.packageName}/${info.componentName.className}"
-                    activityInfoMap[id] = info
-                    val pkgInfo = runCatching {
-                        packageManager.getPackageInfo(info.componentName.packageName, 0)
-                    }.getOrNull()
-                    val versionCode = pkgInfo?.longVersionCode ?: 1L
-                    val isSystem = ((pkgInfo?.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
-
-                    MeeGoAppItem(
-                        id = id,
-                        label = info.label.toString(),
-                        packageName = info.componentName.packageName,
-                        componentName = info.componentName,
-                        userHandle = user,
-                        versionCode = versionCode,
-                        iconCacheKey = IconPackEngine.buildCacheKey(
-                            info.componentName.packageName,
-                            info.componentName.className,
-                            versionCode,
-                        ),
-                        pinned = pinnedIds.contains(id),
-                        isSystemApp = isSystem,
-                    )
+            val items = profiles.flatMap { profile ->
+                val serial = if (profile == primaryUser) {
+                    0L
+                } else {
+                    runCatching { userManager?.getSerialNumberForUser(profile) ?: profile.hashCode().toLong() }
+                        .getOrDefault(profile.hashCode().toLong())
                 }
+                val activities = runCatching { launcherApps.getActivityList(null, profile) }.getOrDefault(emptyList())
+                activities
+                    .filter { it.componentName.packageName != context.packageName }
+                    .map { info ->
+                        val id = if (profile == primaryUser) {
+                            "${info.componentName.packageName}/${info.componentName.className}"
+                        } else {
+                            "${serial}:${info.componentName.packageName}/${info.componentName.className}"
+                        }
+                        activityInfoMap[id] = info
+                        val pkgInfo = runCatching {
+                            packageManager.getPackageInfo(info.componentName.packageName, 0)
+                        }.getOrNull()
+                        val versionCode = pkgInfo?.longVersionCode ?: 1L
+                        val isSystem = ((pkgInfo?.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
+
+                        MeeGoAppItem(
+                            id = id,
+                            label = info.label.toString(),
+                            packageName = info.componentName.packageName,
+                            componentName = info.componentName,
+                            userHandle = profile,
+                            versionCode = versionCode,
+                            iconCacheKey = IconPackEngine.buildCacheKey(
+                                "${serial}_${info.componentName.packageName}",
+                                info.componentName.className,
+                                versionCode,
+                            ),
+                            pinned = pinnedIds.contains(id),
+                            isSystemApp = isSystem,
+                        )
+                    }
+            }
                 .sortedWith(
                     compareByDescending<MeeGoAppItem> { it.pinned }
                         .thenBy { savedOrder[it.id] ?: Int.MAX_VALUE }
@@ -153,7 +194,14 @@ class AppRepository(
      * daily UsageStats buckets) so dismissed apps NEVER resurrect from background wakes or stale stats.
      */
     private suspend fun refreshOpenTasksInternal(allApps: List<MeeGoAppItem>) = withContext(Dispatchers.IO) {
-        val appByPkg = allApps.associateBy { it.packageName }
+        val primaryUser = Process.myUserHandle()
+        val appByPkg = LinkedHashMap<String, MeeGoAppItem>(allApps.size)
+        allApps.forEach { app ->
+            val existing = appByPkg[app.packageName]
+            if (existing == null || app.userHandle == primaryUser) {
+                appByPkg[app.packageName] = app
+            }
+        }
         val usageStatsManager = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
         val now = System.currentTimeMillis()
 
@@ -213,6 +261,15 @@ class AppRepository(
         _openTasks.value = merged.values
             .sortedByDescending { it.lastUsedMillis }
             .take(MAX_OPEN_TASKS)
+    }
+
+    fun notifyPackageForegrounded(packageName: String) {
+        if (packageName.isBlank() || packageName == context.packageName) return
+        if (dismissedTaskTimestamps.remove(packageName) != null) {
+            persistDismissedTimestampsAsync()
+        }
+        val match = _apps.value.firstOrNull { it.packageName == packageName } ?: return
+        recordTaskLaunch(match)
     }
 
     fun launchApp(
@@ -339,9 +396,8 @@ class AppRepository(
     fun uninstallApp(packageName: String) {
         val intent = Intent(Intent.ACTION_DELETE).apply {
             data = Uri.fromParts("package", packageName, null)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        IntentLauncher.startActivitySafely(context, intent)
     }
 
     private fun formatAge(deltaMs: Long): String {
