@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,7 +45,9 @@ fun HarmattanSettingsOverlay(
     usageAccessGranted: Boolean,
     writeSettingsGranted: Boolean,
     lockScreenOnWakeEnabled: Boolean,
+    edgeSwipeHomeEnabled: Boolean,
     onToggleLockScreenOnWake: (Boolean) -> Unit,
+    onToggleEdgeSwipeHome: (Boolean) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -109,6 +114,14 @@ fun HarmattanSettingsOverlay(
                 badge = if (lockScreenOnWakeEnabled) "ON" else "OFF",
                 active = lockScreenOnWakeEnabled,
                 onClick = { onToggleLockScreenOnWake(!lockScreenOnWakeEnabled) },
+            )
+
+            SettingActionRow(
+                title = "N9 Side-Edge Swipe to Home",
+                subtitle = "Swipe inward from left/right bezel inside apps to minimize & snapshot",
+                badge = if (edgeSwipeHomeEnabled) "ON" else "OFF",
+                active = edgeSwipeHomeEnabled,
+                onClick = { onToggleEdgeSwipeHome(!edgeSwipeHomeEnabled) },
             )
 
             Spacer(modifier = Modifier.height(2.dp))
@@ -241,6 +254,10 @@ private fun SettingActionRow(
 object MeeGoPreferences {
     private const val PREFS_NAME = "meego_launcher_prefs"
     private const val KEY_LOCK_ON_WAKE = "lock_on_wake"
+    private const val KEY_EDGE_SWIPE_HOME = "edge_swipe_home"
+
+    private val _edgeSwipeEnabled = MutableStateFlow(true)
+    val edgeSwipeEnabled: StateFlow<Boolean> = _edgeSwipeEnabled.asStateFlow()
 
     fun isLockOnWakeEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -251,5 +268,20 @@ object MeeGoPreferences {
             .edit()
             .putBoolean(KEY_LOCK_ON_WAKE, enabled)
             .apply()
+    }
+
+    fun isEdgeSwipeHomeEnabled(context: Context): Boolean {
+        val value = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_EDGE_SWIPE_HOME, true)
+        _edgeSwipeEnabled.value = value
+        return value
+    }
+
+    fun setEdgeSwipeHomeEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_EDGE_SWIPE_HOME, enabled)
+            .apply()
+        _edgeSwipeEnabled.value = enabled
     }
 }

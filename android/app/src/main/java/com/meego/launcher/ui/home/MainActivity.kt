@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
     private var usageAccessGranted by mutableStateOf(false)
     private var writeSettingsGranted by mutableStateOf(false)
     private var lockOnWakeEnabled by mutableStateOf(false)
+    private var edgeSwipeHomeEnabled by mutableStateOf(true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,9 +83,14 @@ class MainActivity : ComponentActivity() {
                     usageAccessGranted = usageAccessGranted,
                     writeSettingsGranted = writeSettingsGranted,
                     lockScreenOnWakeEnabled = lockOnWakeEnabled,
+                    edgeSwipeHomeEnabled = edgeSwipeHomeEnabled,
                     onToggleLockScreenOnWake = { enabled ->
                         MeeGoPreferences.setLockOnWakeEnabled(this, enabled)
                         lockOnWakeEnabled = enabled
+                    },
+                    onToggleEdgeSwipeHome = { enabled ->
+                        MeeGoPreferences.setEdgeSwipeHomeEnabled(this, enabled)
+                        edgeSwipeHomeEnabled = enabled
                     },
                 )
             }
@@ -183,5 +189,6 @@ class MainActivity : ComponentActivity() {
         usageAccessGranted = mode == AppOpsManager.MODE_ALLOWED
         writeSettingsGranted = Settings.System.canWrite(this)
         lockOnWakeEnabled = MeeGoPreferences.isLockOnWakeEnabled(this)
+        edgeSwipeHomeEnabled = MeeGoPreferences.isEdgeSwipeHomeEnabled(this)
     }
 }

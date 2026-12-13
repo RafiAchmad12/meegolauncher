@@ -56,7 +56,9 @@ fun MeeGoHomeScreen(
     usageAccessGranted: Boolean,
     writeSettingsGranted: Boolean,
     lockScreenOnWakeEnabled: Boolean,
+    edgeSwipeHomeEnabled: Boolean,
     onToggleLockScreenOnWake: (Boolean) -> Unit,
+    onToggleEdgeSwipeHome: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -186,7 +188,9 @@ fun MeeGoHomeScreen(
                     appRepository = appRepository,
                     iconEngine = iconEngine,
                     usageAccessGranted = usageAccessGranted,
-                    onFocusTask = { task -> appRepository.launchPackage(task.packageName) },
+                    onFocusTask = { task, sourceView, sourceBounds ->
+                        appRepository.launchPackage(task.packageName, sourceView, sourceBounds)
+                    },
                     onDismissTask = { taskId -> appRepository.dismissTask(taskId) },
                     onClearAll = { appRepository.clearAllTasks() },
                 )
@@ -246,7 +250,9 @@ fun MeeGoHomeScreen(
                 usageAccessGranted = usageAccessGranted,
                 writeSettingsGranted = writeSettingsGranted,
                 lockScreenOnWakeEnabled = lockScreenOnWakeEnabled,
+                edgeSwipeHomeEnabled = edgeSwipeHomeEnabled,
                 onToggleLockScreenOnWake = onToggleLockScreenOnWake,
+                onToggleEdgeSwipeHome = onToggleEdgeSwipeHome,
                 onDismiss = { settingsOpen = false },
                 modifier = Modifier.zIndex(12f),
             )

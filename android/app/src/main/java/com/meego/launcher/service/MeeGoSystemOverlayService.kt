@@ -11,6 +11,9 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.view.Display
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import androidx.annotation.RequiresApi
@@ -92,6 +95,8 @@ class MeeGoSystemOverlayService : AccessibilityService() {
     private lateinit var systemController: SystemController
     private var overlayView: ComposeView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+    private var leftEdgeStrip: View? = null
+    private var rightEdgeStrip: View? = null
     private var lifecycleOwner: OverlayLifecycleOwner? = null
     private var statusBarHeightPx: Int = 64
 
@@ -173,7 +178,104 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         }
         overlayView = composeView
         runCatching { windowManager.addView(composeView, params) }
+        MeeGoPreferences.isEdgeSwipeHomeEnabled(this)
+        attachEdgeSwipeStrips()
+        observeEdgeStripVisibility()
         runCatching { registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_ON)) }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachEdgeSwipeStrips() {
+        val dm = resources.displayMetrics
+        val density = dm.density
+        val stripWidthPx = (16f * density).roundToInt()
+        val stripHeightPx = (dm.heightPixels * 0.48f).roundToInt()
+        val triggerDragPx = 72f * density
+        val quickFlickDragPx = 34f * density
+        val hapticDragPx = 24f * density
+
+        fun createStrip(isLeftEdge: Boolean): View {
+            var startX = 0f
+            var startY = 0f
+            var startMs = 0L
+            var hapticFired = false
+
+            return View(this).apply {
+                setOnTouchListener { v, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            startX = event.rawX
+                            startY = event.rawY
+                            startMs = event.eventTime
+                            hapticFired = false
+                            true
+                        }
+
+                        MotionEvent.ACTION_MOVE -> {
+                            val rawDx = event.rawX - startX
+                            val inwardDx = if (isLeftEdge) rawDx else -rawDx
+                            val absDy = kotlin.math.abs(event.rawY - startY)
+                            if (!hapticFired && inwardDx > hapticDragPx && inwardDx > absDy * 1.4f) {
+                                hapticFired = true
+                                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                            true
+                        }
+
+                        MotionEvent.ACTION_UP -> {
+                            val rawDx = event.rawX - startX
+                            val inwardDx = if (isLeftEdge) rawDx else -rawDx
+                            val absDy = kotlin.math.abs(event.rawY - startY)
+                            val dtSec = ((event.eventTime - startMs).coerceAtLeast(16L)) / 1000f
+                            val velocityPxSec = inwardDx / dtSec
+
+                            if (inwardDx > absDy * 1.3f &&
+                                (inwardDx >= triggerDragPx || (inwardDx >= quickFlickDragPx && velocityPxSec > 450f * density))
+                            ) {
+                                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                captureForegroundAndGoHome()
+                            }
+                            true
+                        }
+
+                        else -> false
+                    }
+                }
+            }
+        }
+
+        fun buildStripParams(gravity: Int) = WindowManager.LayoutParams(
+            stripWidthPx,
+            stripHeightPx,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            this.gravity = gravity or Gravity.CENTER_VERTICAL
+        }
+
+        leftEdgeStrip = createStrip(isLeftEdge = true).also { v ->
+            runCatching { windowManager.addView(v, buildStripParams(Gravity.START)) }
+        }
+        rightEdgeStrip = createStrip(isLeftEdge = false).also { v ->
+            runCatching { windowManager.addView(v, buildStripParams(Gravity.END)) }
+        }
+    }
+
+    private fun observeEdgeStripVisibility() {
+        serviceScope.launch {
+            kotlinx.coroutines.flow.combine(
+                MainActivity.isForeground,
+                MeeGoPreferences.edgeSwipeEnabled,
+            ) { launcherFg, edgeEnabled ->
+                !launcherFg && edgeEnabled && !thirdPartyMenuOpen
+            }.collect { visible ->
+                val vis = if (visible) View.VISIBLE else View.GONE
+                leftEdgeStrip?.visibility = vis
+                rightEdgeStrip?.visibility = vis
+            }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -287,6 +389,10 @@ class MeeGoSystemOverlayService : AccessibilityService() {
     private fun updateOverlayBounds(launcherForeground: Boolean, expanded: Boolean) {
         val params = layoutParams ?: return
         val view = overlayView ?: return
+        val edgeVisible = !launcherForeground && MeeGoPreferences.edgeSwipeEnabled.value && !expanded
+        val vis = if (edgeVisible) View.VISIBLE else View.GONE
+        leftEdgeStrip?.visibility = vis
+        rightEdgeStrip?.visibility = vis
         if (launcherForeground) {
             params.width = 0
             params.height = 0
@@ -315,9 +421,13 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         if (instance === this) instance = null
         runCatching { unregisterReceiver(screenReceiver) }
         overlayView?.let { runCatching { windowManager.removeView(it) } }
+        leftEdgeStrip?.let { runCatching { windowManager.removeView(it) } }
+        rightEdgeStrip?.let { runCatching { windowManager.removeView(it) } }
         lifecycleOwner?.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         _overlayHeightPx.value = 0
         overlayView = null
+        leftEdgeStrip = null
+        rightEdgeStrip = null
         lifecycleOwner = null
     }
 }
