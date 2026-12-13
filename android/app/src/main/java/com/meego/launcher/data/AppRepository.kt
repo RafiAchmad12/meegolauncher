@@ -38,7 +38,8 @@ class AppRepository(
         private const val KEY_PINNED_APPS = "pinned_apps"
         private const val KEY_CUSTOM_ORDER = "custom_app_order"
         private const val KEY_DISMISSED_TASKS = "dismissed_task_timestamps"
-        private const val USAGE_LOOKBACK_MS = 1000L * 60 * 60 * 12
+        private const val KEY_LAST_CLEAR_ALL = "last_clear_all_timestamp"
+        private const val USAGE_LOOKBACK_MS = 1000L * 60 * 60 * 2
         private const val DISMISS_RETENTION_MS = 1000L * 60 * 60 * 24
         private const val DISMISS_GRACE_MS = 1500L
         private const val MAX_OPEN_TASKS = 12
@@ -56,6 +57,8 @@ class AppRepository(
 
     private val activityInfoMap = ConcurrentHashMap<String, LauncherActivityInfo>()
     private val dismissedTaskTimestamps = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var lastClearAllTimestamp: Long = 0L
 
     private val callback = object : LauncherApps.Callback() {
         override fun onPackageRemoved(packageName: String, user: UserHandle) = reloadApps()
@@ -174,9 +177,10 @@ class AppRepository(
         }
 
         val merged = LinkedHashMap<String, OpenAppTask>()
+        val clearCutoff = lastClearAllTimestamp
         for (existing in _openTasks.value) {
-            val dismissedAt = dismissedTaskTimestamps[existing.packageName] ?: 0L
-            if (existing.lastUsedMillis > dismissedAt) {
+            val cutoff = maxOf(dismissedTaskTimestamps[existing.packageName] ?: 0L, clearCutoff)
+            if (existing.lastUsedMillis > cutoff) {
                 merged[existing.packageName] = existing.copy(
                     lastActiveLabel = formatAge(now - existing.lastUsedMillis),
                 )
@@ -186,8 +190,8 @@ class AppRepository(
         lastResumedByPkg.entries
             .asSequence()
             .filter { (pkg, ts) ->
-                val dismissedAt = dismissedTaskTimestamps[pkg] ?: 0L
-                ts > 0L && ts > dismissedAt
+                val cutoff = maxOf(dismissedTaskTimestamps[pkg] ?: 0L, clearCutoff)
+                ts > 0L && ts > cutoff
             }
             .sortedByDescending { it.value }
             .take(MAX_OPEN_TASKS)
@@ -285,12 +289,14 @@ class AppRepository(
 
     fun clearAllTasks() {
         val stamp = System.currentTimeMillis() + DISMISS_GRACE_MS
+        lastClearAllTimestamp = stamp
         val packages = _openTasks.value.map { it.packageName }
         packages.forEach { dismissedTaskTimestamps[it] = stamp }
         _openTasks.value = emptyList()
         TaskSnapshotCache.clear()
         persistDismissedTimestampsAsync()
         scope.launch(Dispatchers.IO) {
+            prefs.edit().putLong(KEY_LAST_CLEAR_ALL, stamp).apply()
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             packages.forEach { pkg ->
                 if (!ShizukuBridge.forceStopPackage(pkg)) {
@@ -302,6 +308,7 @@ class AppRepository(
 
     private fun loadDismissedTimestamps() {
         val cutoff = System.currentTimeMillis() - DISMISS_RETENTION_MS
+        lastClearAllTimestamp = prefs.getLong(KEY_LAST_CLEAR_ALL, 0L)
         val raw = prefs.getString(KEY_DISMISSED_TASKS, "").orEmpty()
         if (raw.isBlank()) return
         raw.split("|").forEach { entry ->
@@ -326,17 +333,9 @@ class AppRepository(
         }
     }
 
-    fun openAppInfo(packageName: String) {
-        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.parse("package:$packageName")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-    }
-
     fun uninstallApp(packageName: String) {
         val intent = Intent(Intent.ACTION_DELETE).apply {
-            data = Uri.parse("package:$packageName")
+            data = Uri.fromParts("package", packageName, null)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
