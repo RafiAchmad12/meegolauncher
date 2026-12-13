@@ -1,5 +1,7 @@
 package com.meego.launcher.engine
 
+import android.app.Notification
+import com.meego.launcher.service.MeeGoNotificationListener
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,5 +30,39 @@ class SecurityHardeningTest {
         assertFalse(key.contains("/"))
         assertFalse(key.contains(".."))
         assertFalse(key.contains(":"))
+    }
+
+    @Test
+    fun systemMediaNoiseMasksOneUiMediaOngoingActivityAndKeepsShizukuPairing() {
+        assertTrue(
+            MeeGoNotificationListener.isSystemMediaNoise(
+                pkg = "com.android.systemui",
+                title = "MediaOngoingActivity",
+                channelId = "ongoing_media",
+                tag = "MediaOngoingActivity",
+                hasMediaSession = false,
+                category = null,
+            ),
+        )
+        assertTrue(
+            MeeGoNotificationListener.isSystemMediaNoise(
+                pkg = "com.spotify.music",
+                title = "Playing",
+                channelId = "playback",
+                tag = "",
+                hasMediaSession = true,
+                category = Notification.CATEGORY_TRANSPORT,
+            ),
+        )
+        assertFalse(
+            MeeGoNotificationListener.isSystemMediaNoise(
+                pkg = "moe.shizuku.privileged.api",
+                title = "Pairing service found",
+                channelId = "pairing",
+                tag = "pairing",
+                hasMediaSession = false,
+                category = Notification.CATEGORY_STATUS,
+            ),
+        )
     }
 }

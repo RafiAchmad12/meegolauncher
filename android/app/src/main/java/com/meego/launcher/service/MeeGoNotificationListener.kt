@@ -1,5 +1,6 @@
 package com.meego.launcher.service
 
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.RemoteInput
 import android.content.ComponentName
@@ -20,6 +21,7 @@ import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.LruCache
+import android.view.KeyEvent
 import com.meego.launcher.MeeGoApplication
 import com.meego.launcher.domain.model.MediaPlaybackState
 import com.meego.launcher.domain.model.MeeGoNotificationItem
@@ -42,14 +44,18 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Module C: Off-main-thread live notification & media engine backed by NotificationListenerService.
- * Uses bounded LruCache, 120ms debounced sync, and 4s dismissal tombstones so notifications opened
- * from Lock Screen or Events vanish immediately and never flicker back.
+ * - Masks One UI internal media ghosts (`MediaOngoingActivity`, duplicate `EXTRA_MEDIA_SESSION` cards).
+ * - Promotes interactive ongoing notifications (e.g. Shizuku Wireless Debugging pairing `RemoteInput`)
+ *   into the Events feed with BAL-safe PendingIntent dispatch.
+ * - Supports true MediaController stop/dismiss & tombstoning so closed media players never linger.
  */
 class MeeGoNotificationListener : NotificationListenerService() {
 
     companion object {
         private const val DISMISS_TOMBSTONE_MS = 4000L
-        private const val SYNC_DEBOUNCE_MS = 120L
+        private const val SYNC_DEBOUNCE_MS = 100L
+        private const val SYSTEM_UI_PACKAGE = "com.android.systemui"
+        private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
 
         private val _notifications = MutableStateFlow<List<MeeGoNotificationItem>>(emptyList())
         val notifications: StateFlow<List<MeeGoNotificationItem>> = _notifications.asStateFlow()
@@ -62,7 +68,29 @@ class MeeGoNotificationListener : NotificationListenerService() {
 
         private val replyActions = ConcurrentHashMap<String, Pair<Notification.Action, RemoteInput>>()
         private val dismissedTombstones = ConcurrentHashMap<String, Long>()
+        private val dismissedMediaPackages = ConcurrentHashMap<String, Long>()
         private var activeMediaController: MediaController? = null
+
+        fun isSystemMediaNoise(
+            pkg: String,
+            title: String,
+            channelId: String,
+            tag: String,
+            hasMediaSession: Boolean,
+            category: String?,
+        ): Boolean {
+            if (hasMediaSession || category == Notification.CATEGORY_TRANSPORT) return true
+            if (pkg == SYSTEM_UI_PACKAGE || pkg == "com.samsung.android.mdx") {
+                val combined = "$title $channelId $tag".lowercase()
+                if (combined.contains("mediaongoing") ||
+                    combined.contains("now_bar") ||
+                    combined.contains("nowbar")
+                ) {
+                    return true
+                }
+            }
+            return false
+        }
 
         fun dismissNotification(key: String) {
             dismissedTombstones[key] = System.currentTimeMillis() + DISMISS_TOMBSTONE_MS
@@ -73,13 +101,34 @@ class MeeGoNotificationListener : NotificationListenerService() {
 
         fun clearAllNotifications() {
             val expiry = System.currentTimeMillis() + DISMISS_TOMBSTONE_MS
-            val keys = _notifications.value.filterNot { it.isOngoing }.map { it.key }
-            keys.forEach { key ->
-                dismissedTombstones[key] = expiry
-                replyActions.remove(key)
-                instance?.runCatching { cancelNotification(key) }
+            val clearable = _notifications.value.filterNot { it.isOngoing }
+            clearable.forEach { item ->
+                dismissedTombstones[item.key] = expiry
+                replyActions.remove(item.key)
+                instance?.runCatching { cancelNotification(item.key) }
             }
             _notifications.value = _notifications.value.filter { it.isOngoing }
+        }
+
+        /**
+         * Stops active media playback for [packageName] (e.g. Spotify closed in Open Apps or
+         * swiped away in Events), cancels its transport notifications, and suppresses stale
+         * paused sessions from lingering in the UI.
+         */
+        fun stopMediaForPackage(packageName: String) {
+            dismissedMediaPackages[packageName] = System.currentTimeMillis()
+            if (_mediaState.value?.packageName == packageName) {
+                _mediaState.value = null
+            }
+            val service = instance ?: return
+            service.stopControllersForPackage(packageName)
+            service.cancelMediaNotificationsForPackage(packageName)
+            service.reselectMediaController()
+        }
+
+        fun dismissCurrentMedia() {
+            val pkg = _mediaState.value?.packageName ?: return
+            stopMediaForPackage(pkg)
         }
 
         fun sendDirectReply(context: Context, key: String, text: String) {
@@ -88,7 +137,31 @@ class MeeGoNotificationListener : NotificationListenerService() {
             val intent = Intent()
             val results = Bundle().apply { putCharSequence(remoteInput.resultKey, text) }
             RemoteInput.addResultsToIntent(arrayOf(remoteInput), intent, results)
-            runCatching { action.actionIntent.send(context, 0, intent) }
+
+            runCatching {
+                when {
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA -> {
+                        val opts = ActivityOptions.makeBasic()
+                            .setPendingIntentBackgroundActivityStartMode(
+                                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS,
+                            )
+                            .toBundle()
+                        action.actionIntent.send(context, 0, intent, null, null, null, opts)
+                    }
+
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
+                        @Suppress("DEPRECATION")
+                        val opts = ActivityOptions.makeBasic()
+                            .setPendingIntentBackgroundActivityStartMode(
+                                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                            )
+                            .toBundle()
+                        action.actionIntent.send(context, 0, intent, null, null, null, opts)
+                    }
+
+                    else -> action.actionIntent.send(context, 0, intent)
+                }
+            }
 
             _notifications.value = _notifications.value.map { item ->
                 if (item.key == key) {
@@ -105,6 +178,7 @@ class MeeGoNotificationListener : NotificationListenerService() {
             if (state == PlaybackState.STATE_PLAYING) {
                 controller.transportControls.pause()
             } else {
+                dismissedMediaPackages.remove(controller.packageName)
                 controller.transportControls.play()
             }
         }
@@ -130,16 +204,18 @@ class MeeGoNotificationListener : NotificationListenerService() {
     private var mediaSessionManager: MediaSessionManager? = null
     private lateinit var iconEngine: IconPackEngine
     private val pkgSquircleCache = object : LruCache<String, Bitmap>(64) {}
+    private val appLabelCache = object : LruCache<String, String>(96) {}
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var syncJob: Job? = null
 
     private val sessionListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
-        bindPrimaryController(controllers?.firstOrNull())
+        bindPrimaryController(pickBestController(controllers))
     }
 
     private val mediaCallback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) = publishMediaState()
         override fun onMetadataChanged(metadata: MediaMetadata?) = publishMediaState()
+        override fun onSessionDestroyed() = reselectMediaController()
     }
 
     override fun onCreate() {
@@ -186,35 +262,106 @@ class MeeGoNotificationListener : NotificationListenerService() {
         val component = ComponentName(this, MeeGoNotificationListener::class.java)
         runCatching {
             manager.addOnActiveSessionsChangedListener(sessionListener, component)
-            bindPrimaryController(manager.getActiveSessions(component).firstOrNull())
+            bindPrimaryController(pickBestController(manager.getActiveSessions(component)))
+        }
+    }
+
+    private fun reselectMediaController() {
+        val manager = mediaSessionManager ?: return
+        val component = ComponentName(this, MeeGoNotificationListener::class.java)
+        val controllers = runCatching { manager.getActiveSessions(component) }.getOrNull()
+        bindPrimaryController(pickBestController(controllers))
+    }
+
+    private fun pickBestController(controllers: List<MediaController>?): MediaController? {
+        if (controllers.isNullOrEmpty()) return null
+        val eligible = controllers.filter { ctrl ->
+            val st = ctrl.playbackState?.state ?: PlaybackState.STATE_NONE
+            if (st == PlaybackState.STATE_NONE || st == PlaybackState.STATE_STOPPED) return@filter false
+            val dismissedAt = dismissedMediaPackages[ctrl.packageName]
+            if (dismissedAt != null) {
+                val activelyPlaying = st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING
+                if (!activelyPlaying) return@filter false
+                dismissedMediaPackages.remove(ctrl.packageName)
+            }
+            true
+        }
+        return eligible.firstOrNull {
+            it.playbackState?.state == PlaybackState.STATE_PLAYING ||
+                it.playbackState?.state == PlaybackState.STATE_BUFFERING
+        } ?: eligible.firstOrNull()
+    }
+
+    private fun stopControllersForPackage(targetPkg: String) {
+        val manager = mediaSessionManager ?: return
+        val component = ComponentName(this, MeeGoNotificationListener::class.java)
+        val controllers = runCatching { manager.getActiveSessions(component) }.getOrNull().orEmpty()
+        controllers.filter { it.packageName == targetPkg }.forEach { ctrl ->
+            runCatching { ctrl.transportControls.stop() }
+            runCatching { ctrl.transportControls.pause() }
+            runCatching {
+                ctrl.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_STOP))
+                ctrl.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_STOP))
+            }
+        }
+    }
+
+    private fun cancelMediaNotificationsForPackage(targetPkg: String) {
+        val raw = runCatching { activeNotifications }.getOrNull().orEmpty()
+        val expiry = System.currentTimeMillis() + DISMISS_TOMBSTONE_MS
+        raw.filter { sbn ->
+            val n = sbn.notification
+            val isMedia = n.extras.containsKey(Notification.EXTRA_MEDIA_SESSION) ||
+                n.category == Notification.CATEGORY_TRANSPORT
+            isMedia && (sbn.packageName == targetPkg || sbn.packageName == SYSTEM_UI_PACKAGE)
+        }.forEach { sbn ->
+            dismissedTombstones[sbn.key] = expiry
+            runCatching { cancelNotification(sbn.key) }
         }
     }
 
     private fun bindPrimaryController(controller: MediaController?) {
-        activeMediaController?.unregisterCallback(mediaCallback)
-        activeMediaController = controller
-        controller?.registerCallback(mediaCallback)
+        if (activeMediaController?.sessionToken != controller?.sessionToken) {
+            activeMediaController?.unregisterCallback(mediaCallback)
+            activeMediaController = controller
+            controller?.registerCallback(mediaCallback)
+        }
         publishMediaState()
     }
 
     private fun publishMediaState() {
         val controller = activeMediaController
-        if (controller == null) {
+        val playback = controller?.playbackState
+        val state = playback?.state ?: PlaybackState.STATE_NONE
+
+        if (controller == null || state == PlaybackState.STATE_NONE || state == PlaybackState.STATE_STOPPED) {
             _mediaState.value = null
             return
         }
+
+        val dismissedAt = dismissedMediaPackages[controller.packageName]
+        val isPlaying = state == PlaybackState.STATE_PLAYING
+        if (dismissedAt != null) {
+            if (!isPlaying && state != PlaybackState.STATE_BUFFERING) {
+                _mediaState.value = null
+                return
+            }
+            dismissedMediaPackages.remove(controller.packageName)
+        }
+
         val meta = controller.metadata
-        val playback = controller.playbackState
         val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
             ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
             ?: "Playing Media"
-        val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: ""
+        val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+            ?: ""
         val album = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
         val art = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
         val duration = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
-        val position = (playback?.position ?: 0L).coerceAtLeast(0L)
-        val isPlaying = playback?.state == PlaybackState.STATE_PLAYING
+        val position = playback?.position?.coerceAtLeast(0L) ?: 0L
         val speed = playback?.playbackSpeed?.takeIf { it > 0f } ?: if (isPlaying) 1f else 0f
         val updatedElapsed = playback?.lastPositionUpdateTime?.takeIf { it > 0L }
             ?: SystemClock.elapsedRealtime()
@@ -235,14 +382,12 @@ class MeeGoNotificationListener : NotificationListenerService() {
 
     private fun syncActiveNotifications() {
         val raw = runCatching { activeNotifications }.getOrNull() ?: return
-        val pm = packageManager
         val now = System.currentTimeMillis()
         dismissedTombstones.entries.removeIf { it.value < now }
 
         val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
         val existingReplies = _notifications.value.associate { it.key to it.replies }
-
-        replyActions.clear()
+        val nextReplyActions = HashMap<String, Pair<Notification.Action, RemoteInput>>()
 
         val items = raw
             .filter { sbn ->
@@ -250,13 +395,13 @@ class MeeGoNotificationListener : NotificationListenerService() {
                 val isSummary = (flags and Notification.FLAG_GROUP_SUMMARY) != 0
                 val isSelf = sbn.packageName == packageName
                 val tombstoneExpiry = dismissedTombstones[sbn.key]
-                !isSummary && !isSelf && (tombstoneExpiry == null || tombstoneExpiry < now)
+                !isSummary && !isSelf && (tombstoneExpiry == null || tombstoneExpiry < now) && !shouldMaskSystemNoise(sbn)
             }
             .sortedByDescending { it.postTime }
             .mapNotNull { sbn ->
                 val notification = sbn.notification
                 val flags = notification.flags
-                val isOngoing = (flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
+                val rawOngoing = (flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
                     (flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
                 val extras = notification.extras
 
@@ -266,20 +411,23 @@ class MeeGoNotificationListener : NotificationListenerService() {
                 val text = extractNotificationBody(extras)
                 if (title.isBlank() && text.isBlank()) return@mapNotNull null
 
-                val appLabel = runCatching {
-                    val ai = pm.getApplicationInfo(sbn.packageName, 0)
-                    pm.getApplicationLabel(ai).toString()
-                }.getOrDefault(sbn.packageName)
+                val replyResult = extractReplyAction(notification)
+                val actionButtons = extractInteractiveActions(notification)
+                val hasInteractiveControls = replyResult != null || actionButtons.isNotEmpty()
+                val isUrgentPrompt = sbn.packageName == SHIZUKU_PACKAGE || replyResult != null
 
+                // Interactive ongoing notifications (like Shizuku Wireless Debugging pairing RemoteInput)
+                // stay in the main Events feed instead of being buried in the collapsed System bar.
+                val treatAsPassiveOngoing = rawOngoing && !hasInteractiveControls
+
+                if (replyResult != null) {
+                    nextReplyActions[sbn.key] = replyResult.first to replyResult.second
+                }
+
+                val appLabel = resolveAppLabel(sbn.packageName)
                 val appIcon = resolvePackageSquircleIcon(sbn.packageName, notification)
                 val avatar = extractLargeIcon(notification, extras)
                 val picture = extractPicture(extras)
-
-                val replyPair = extractReplyAction(notification)
-                if (replyPair != null) {
-                    replyActions[sbn.key] = replyPair
-                }
-                val actionButtons = extractInteractiveActions(notification)
 
                 MeeGoNotificationItem(
                     key = sbn.key,
@@ -289,9 +437,11 @@ class MeeGoNotificationListener : NotificationListenerService() {
                     body = text,
                     postTimeMillis = sbn.postTime,
                     timeLabel = timeFormat.format(Date(sbn.postTime)),
-                    isUnread = !isOngoing,
-                    isOngoing = isOngoing,
-                    canReply = replyPair != null,
+                    isUnread = !treatAsPassiveOngoing,
+                    isOngoing = treatAsPassiveOngoing,
+                    canReply = replyResult != null,
+                    replyLabel = replyResult?.third ?: "Reply",
+                    isUrgentPrompt = isUrgentPrompt,
                     contentIntent = notification.contentIntent,
                     appIconBitmap = appIcon,
                     avatarBitmap = avatar,
@@ -301,7 +451,37 @@ class MeeGoNotificationListener : NotificationListenerService() {
                 )
             }
 
+        replyActions.clear()
+        replyActions.putAll(nextReplyActions)
         _notifications.value = items
+    }
+
+    /**
+     * Masks Samsung One UI internal Live Notification / Now Bar ghosts (`MediaOngoingActivity`)
+     * and duplicate `MediaStyle` notifications already represented natively by BorderlessMediaStrip.
+     */
+    private fun shouldMaskSystemNoise(sbn: StatusBarNotification): Boolean {
+        val notification = sbn.notification
+        val extras = notification.extras
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        return isSystemMediaNoise(
+            pkg = sbn.packageName.orEmpty(),
+            title = title,
+            channelId = notification.channelId.orEmpty(),
+            tag = sbn.tag.orEmpty(),
+            hasMediaSession = extras.containsKey(Notification.EXTRA_MEDIA_SESSION),
+            category = notification.category,
+        )
+    }
+
+    private fun resolveAppLabel(packageName: String): String {
+        appLabelCache.get(packageName)?.let { return it }
+        val resolved = runCatching {
+            val ai = packageManager.getApplicationInfo(packageName, 0)
+            packageManager.getApplicationLabel(ai).toString()
+        }.getOrDefault(packageName)
+        appLabelCache.put(packageName, resolved)
+        return resolved
     }
 
     private fun extractNotificationBody(extras: Bundle): String {
@@ -391,13 +571,16 @@ class MeeGoNotificationListener : NotificationListenerService() {
         return Bitmap.createScaledBitmap(source, w, h, true)
     }
 
-    private fun extractReplyAction(notification: Notification): Pair<Notification.Action, RemoteInput>? {
+    private fun extractReplyAction(notification: Notification): Triple<Notification.Action, RemoteInput, String>? {
         val actions = notification.actions ?: return null
         for (action in actions) {
             val remoteInputs = action.remoteInputs ?: continue
             val input = remoteInputs.firstOrNull { it.allowFreeFormInput }
             if (input != null && action.actionIntent != null) {
-                return action to input
+                val label = input.label?.toString()?.trim()?.takeIf { it.isNotBlank() }
+                    ?: action.title?.toString()?.trim()?.takeIf { it.isNotBlank() }
+                    ?: "Reply"
+                return Triple(action, input, label)
             }
         }
         return null
@@ -411,7 +594,7 @@ class MeeGoNotificationListener : NotificationListenerService() {
                 val hasReply = action.remoteInputs?.any { it.allowFreeFormInput } == true
                 !hasReply && action.actionIntent != null && !action.title.isNullOrBlank()
             }
-            .take(2)
+            .take(3)
             .map { action ->
                 NotificationActionItem(
                     title = action.title.toString().trim(),

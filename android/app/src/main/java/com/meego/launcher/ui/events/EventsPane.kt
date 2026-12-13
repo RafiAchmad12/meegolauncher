@@ -34,6 +34,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,6 +47,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -58,6 +62,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -272,6 +277,10 @@ fun EventsPane(
                     BorderlessMediaStrip(
                         mediaState = mediaState,
                         onOpenPlayer = { appRepository.launchPackage(mediaState.packageName) },
+                        onStopAndDismiss = {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            MeeGoNotificationListener.dismissCurrentMedia()
+                        },
                     )
                 }
             }
@@ -345,6 +354,7 @@ private fun BorderlessPromptRow(label: String, onClick: () -> Unit) {
 private fun BorderlessMediaStrip(
     mediaState: MediaPlaybackState,
     onOpenPlayer: () -> Unit,
+    onStopAndDismiss: () -> Unit,
 ) {
     val view = LocalView.current
     var livePositionMs by remember(mediaState) { mutableLongStateOf(mediaState.positionMs) }
@@ -443,7 +453,7 @@ private fun BorderlessMediaStrip(
             }
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MediaVectorButton(
@@ -476,6 +486,12 @@ private fun BorderlessMediaStrip(
                     },
                 ) {
                     MediaSkipVector(isNext = true, modifier = Modifier.size(13.dp))
+                }
+                MediaVectorButton(
+                    active = false,
+                    onClick = onStopAndDismiss,
+                ) {
+                    MediaCloseVector(modifier = Modifier.size(11.dp))
                 }
             }
         }
@@ -629,6 +645,28 @@ private fun MediaSkipVector(isNext: Boolean, modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun MediaCloseVector(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val pad = size.minDimension * 0.16f
+        val strokeW = 1.8.dp.toPx()
+        drawLine(
+            color = MeeGoColors.InkSecondary,
+            start = Offset(pad, pad),
+            end = Offset(size.width - pad, size.height - pad),
+            strokeWidth = strokeW,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = MeeGoColors.InkSecondary,
+            start = Offset(size.width - pad, pad),
+            end = Offset(pad, size.height - pad),
+            strokeWidth = strokeW,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
 private fun MusicNoteVector(modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val stroke = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
@@ -662,9 +700,32 @@ private fun BorderlessNotificationRow(
     onReply: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var showReplyBox by remember(item.key) { mutableStateOf(false) }
+    var showReplyBox by remember(item.key) { mutableStateOf(item.isUrgentPrompt && item.canReply) }
     var showActions by remember(item.key) { mutableStateOf(false) }
     var replyDraft by remember(item.key) { mutableStateOf("") }
+    var userOpenedReply by remember(item.key) { mutableStateOf(false) }
+    val replyFocusRequester = remember(item.key) { FocusRequester() }
+
+    LaunchedEffect(item.canReply, item.isUrgentPrompt) {
+        if (item.canReply && item.isUrgentPrompt) {
+            showReplyBox = true
+        }
+    }
+
+    LaunchedEffect(showReplyBox, userOpenedReply) {
+        if (showReplyBox && userOpenedReply) {
+            replyFocusRequester.requestFocus()
+        }
+    }
+
+    fun submitReply() {
+        val trimmed = replyDraft.trim()
+        if (trimmed.isNotEmpty()) {
+            onReply(trimmed)
+            replyDraft = ""
+            showReplyBox = false
+        }
+    }
 
     val primaryBmp = item.avatarBitmap ?: item.appIconBitmap
     val primaryImage = remember(primaryBmp) { primaryBmp?.asImageBitmap() }
@@ -796,13 +857,17 @@ private fun BorderlessNotificationRow(
                     ) {
                         if (item.canReply) {
                             BasicText(
-                                text = if (showReplyBox) "Cancel" else "Reply",
+                                text = if (showReplyBox) "Cancel" else item.replyLabel,
                                 style = MeeGoTypography.AppLabel.copy(
                                     fontSize = 11.5.sp,
                                     color = MeeGoColors.NokiaMeeGoBlue,
                                 ),
                                 modifier = Modifier
-                                    .clickable { showReplyBox = !showReplyBox }
+                                    .clickable {
+                                        val next = !showReplyBox
+                                        showReplyBox = next
+                                        userOpenedReply = next
+                                    }
                                     .padding(horizontal = 4.dp, vertical = 2.dp),
                             )
                         }
@@ -847,7 +912,11 @@ private fun BorderlessNotificationRow(
                             Box(modifier = Modifier.padding(vertical = 6.dp)) {
                                 if (replyDraft.isEmpty()) {
                                     BasicText(
-                                        text = "Write reply...",
+                                        text = if (item.replyLabel.equals("Reply", ignoreCase = true)) {
+                                            "Write reply..."
+                                        } else {
+                                            item.replyLabel
+                                        },
                                         style = MeeGoTypography.CardBody.copy(color = MeeGoColors.InkMuted),
                                     )
                                 }
@@ -857,7 +926,11 @@ private fun BorderlessNotificationRow(
                                     singleLine = true,
                                     textStyle = MeeGoTypography.NotificationBody.copy(color = MeeGoColors.InkPrimary),
                                     cursorBrush = SolidColor(MeeGoColors.NokiaMeeGoBlue),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                    keyboardActions = KeyboardActions(onSend = { submitReply() }),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(replyFocusRequester),
                                 )
                             }
                             Box(
@@ -871,14 +944,7 @@ private fun BorderlessNotificationRow(
                             text = "Send",
                             style = MeeGoTypography.NotificationTitle.copy(color = MeeGoColors.NokiaMeeGoBlue),
                             modifier = Modifier
-                                .clickable {
-                                    val trimmed = replyDraft.trim()
-                                    if (trimmed.isNotEmpty()) {
-                                        onReply(trimmed)
-                                        replyDraft = ""
-                                        showReplyBox = false
-                                    }
-                                }
+                                .clickable { submitReply() }
                                 .padding(horizontal = 6.dp, vertical = 6.dp),
                         )
                     }

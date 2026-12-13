@@ -20,6 +20,7 @@ import com.meego.launcher.domain.model.OpenAppTask
 import com.meego.launcher.engine.IconPackEngine
 import com.meego.launcher.engine.ShizukuBridge
 import com.meego.launcher.engine.TaskSnapshotCache
+import com.meego.launcher.service.MeeGoNotificationListener
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -278,6 +279,7 @@ class AppRepository(
         dismissedTaskTimestamps[target.packageName] = System.currentTimeMillis() + DISMISS_GRACE_MS
         _openTasks.value = _openTasks.value.filterNot { it.id == taskId }
         TaskSnapshotCache.remove(target.packageName)
+        MeeGoNotificationListener.stopMediaForPackage(target.packageName)
         persistDismissedTimestampsAsync()
         scope.launch(Dispatchers.IO) {
             if (!ShizukuBridge.forceStopPackage(target.packageName)) {
@@ -294,6 +296,7 @@ class AppRepository(
         packages.forEach { dismissedTaskTimestamps[it] = stamp }
         _openTasks.value = emptyList()
         TaskSnapshotCache.clear()
+        packages.forEach { MeeGoNotificationListener.stopMediaForPackage(it) }
         persistDismissedTimestampsAsync()
         scope.launch(Dispatchers.IO) {
             prefs.edit().putLong(KEY_LAST_CLEAR_ALL, stamp).apply()

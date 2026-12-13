@@ -37,6 +37,8 @@ data class MeeGoNotificationItem(
     val isUnread: Boolean = true,
     val isOngoing: Boolean = false,
     val canReply: Boolean = false,
+    val replyLabel: String = "Reply",
+    val isUrgentPrompt: Boolean = false,
     val contentIntent: PendingIntent? = null,
     val appIconBitmap: Bitmap? = null,
     val avatarBitmap: Bitmap? = null,
