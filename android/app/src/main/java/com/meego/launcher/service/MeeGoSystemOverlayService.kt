@@ -2,6 +2,7 @@ package com.meego.launcher.service
 
 import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -9,6 +10,7 @@ import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.os.Build
+import android.os.PowerManager
 import android.view.Display
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -43,6 +45,7 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.meego.launcher.MeeGoApplication
 import com.meego.launcher.data.SystemController
 import com.meego.launcher.domain.model.QuickSettingsState
 import com.meego.launcher.engine.TaskSnapshotCache
@@ -61,29 +64,36 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 /**
  * Module D: Global #000000 Status Bar Strip & Pull-Down Status Menu over third-party apps,
- * plus Android 11+ AccessibilityService.takeScreenshot() capture pipeline for Open Applications.
+ * invisible N9 side-edge swipe-to-Home strips, zero-flash Lock Screen pre-staging on SCREEN_OFF,
+ * and throttled off-main-thread AccessibilityService.takeScreenshot() capture pipeline.
  */
 @SuppressLint("AccessibilityPolicy")
 class MeeGoSystemOverlayService : AccessibilityService() {
 
     companion object {
         private const val SNAPSHOT_TARGET_WIDTH = 360
-        private const val INITIAL_CAPTURE_DELAY_MS = 650L
-        private const val REFRESH_CAPTURE_INTERVAL_MS = 3200L
-        private const val MIN_RATE_LIMIT_MS = 1100L
+        private const val INITIAL_CAPTURE_DELAY_MS = 850L
+        private const val REFRESH_CAPTURE_INTERVAL_MS = 15_000L
+        private const val MIN_RATE_LIMIT_MS = 1500L
 
         private val _overlayHeightPx = MutableStateFlow(0)
         val overlayHeightPx: StateFlow<Int> = _overlayHeightPx.asStateFlow()
+
+        private val _isScreenInteractive = MutableStateFlow(true)
+        val isScreenInteractive: StateFlow<Boolean> = _isScreenInteractive.asStateFlow()
 
         @Volatile
         private var instance: MeeGoSystemOverlayService? = null
@@ -94,6 +104,7 @@ class MeeGoSystemOverlayService : AccessibilityService() {
     }
 
     private lateinit var windowManager: WindowManager
+    private lateinit var keyguardManager: KeyguardManager
     private lateinit var systemController: SystemController
     private var overlayView: ComposeView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
@@ -103,6 +114,7 @@ class MeeGoSystemOverlayService : AccessibilityService() {
     private var statusBarHeightPx: Int = 64
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val screenshotExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var captureLoopJob: Job? = null
     @Volatile
     private var currentForegroundPackage: String? = null
@@ -113,15 +125,50 @@ class MeeGoSystemOverlayService : AccessibilityService() {
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_ON &&
-                MeeGoPreferences.isLockOnWakeEnabled(this@MeeGoSystemOverlayService)
-            ) {
-                startActivity(
-                    Intent(this@MeeGoSystemOverlayService, MeeGoLockActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    },
-                )
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    _isScreenInteractive.value = false
+                    captureLoopJob?.cancel()
+                    captureLoopJob = null
+                    thirdPartyMenuOpen = false
+                    syncEdgeStripsVisibility()
+                    // Pre-stage MeeGoLockActivity silently WHILE screen is off (turnScreenOn=false)
+                    // so Frame 0 on display wake is already MeeGo — eliminating One UI lock flash!
+                    if (MeeGoPreferences.isLockOnWakeEnabled(this@MeeGoSystemOverlayService)) {
+                        launchLockScreenSilently()
+                    }
+                }
+
+                Intent.ACTION_SCREEN_ON -> {
+                    _isScreenInteractive.value = true
+                    if (MeeGoPreferences.isLockOnWakeEnabled(this@MeeGoSystemOverlayService) &&
+                        !MeeGoLockActivity.isForeground.value
+                    ) {
+                        launchLockScreenSilently()
+                    }
+                    syncEdgeStripsVisibility()
+                }
+
+                Intent.ACTION_USER_PRESENT -> {
+                    _isScreenInteractive.value = true
+                    syncEdgeStripsVisibility()
+                }
             }
+        }
+    }
+
+    private fun launchLockScreenSilently() {
+        runCatching {
+            startActivity(
+                Intent(this, MeeGoLockActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_NO_ANIMATION,
+                    )
+                    putExtra(MeeGoLockActivity.EXTRA_IS_PREVIEW, false)
+                },
+            )
         }
     }
 
@@ -129,7 +176,11 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        systemController = SystemController(this)
+        keyguardManager = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
+        systemController = MeeGoApplication.instance.systemController
+
+        val pm = getSystemService(POWER_SERVICE) as? PowerManager
+        _isScreenInteractive.value = pm?.isInteractive ?: true
 
         val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
         val sysBarPx = if (resId > 0) resources.getDimensionPixelSize(resId) else 64
@@ -170,9 +221,9 @@ class MeeGoSystemOverlayService : AccessibilityService() {
                     ThirdPartyOverlayHost(
                         statusBarHeightPx = statusBarHeightPx,
                         systemController = systemController,
-                        onWindowModeChange = { launcherForeground, expanded ->
+                        onWindowModeChange = { suppressOverlay, expanded ->
                             thirdPartyMenuOpen = expanded
-                            updateOverlayBounds(launcherForeground, expanded)
+                            updateOverlayBounds(suppressOverlay, expanded)
                         },
                     )
                 }
@@ -183,7 +234,13 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         MeeGoPreferences.isEdgeSwipeHomeEnabled(this)
         attachEdgeSwipeStrips()
         observeEdgeStripVisibility()
-        runCatching { registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_ON)) }
+
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        runCatching { registerReceiver(screenReceiver, filter) }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -265,13 +322,30 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         }
     }
 
+    private fun shouldShowThirdPartyEdgeStrips(): Boolean {
+        return !MainActivity.isForeground.value &&
+            !MeeGoLockActivity.isForeground.value &&
+            _isScreenInteractive.value &&
+            !keyguardManager.isKeyguardLocked &&
+            MeeGoPreferences.edgeSwipeEnabled.value &&
+            !thirdPartyMenuOpen
+    }
+
+    private fun syncEdgeStripsVisibility() {
+        val vis = if (shouldShowThirdPartyEdgeStrips()) View.VISIBLE else View.GONE
+        leftEdgeStrip?.visibility = vis
+        rightEdgeStrip?.visibility = vis
+    }
+
     private fun observeEdgeStripVisibility() {
         serviceScope.launch {
-            kotlinx.coroutines.flow.combine(
+            combine(
                 MainActivity.isForeground,
+                MeeGoLockActivity.isForeground,
+                _isScreenInteractive,
                 MeeGoPreferences.edgeSwipeEnabled,
-            ) { launcherFg, edgeEnabled ->
-                !launcherFg && edgeEnabled && !thirdPartyMenuOpen
+            ) { launcherFg, lockFg, interactive, edgeEnabled ->
+                !launcherFg && !lockFg && interactive && !keyguardManager.isKeyguardLocked && edgeEnabled && !thirdPartyMenuOpen
             }.collect { visible ->
                 val vis = if (visible) View.VISIBLE else View.GONE
                 leftEdgeStrip?.visibility = vis
@@ -282,6 +356,7 @@ class MeeGoSystemOverlayService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (!_isScreenInteractive.value || keyguardManager.isKeyguardLocked) return
         val pkg = event.packageName?.toString() ?: return
         if (isIgnoredPackage(pkg)) return
 
@@ -292,7 +367,13 @@ class MeeGoSystemOverlayService : AccessibilityService() {
             captureLoopJob?.cancel()
             captureLoopJob = serviceScope.launch {
                 delay(INITIAL_CAPTURE_DELAY_MS)
-                while (isActive && currentForegroundPackage == pkg && !MainActivity.isForeground.value) {
+                while (isActive &&
+                    currentForegroundPackage == pkg &&
+                    _isScreenInteractive.value &&
+                    !keyguardManager.isKeyguardLocked &&
+                    !MainActivity.isForeground.value &&
+                    !MeeGoLockActivity.isForeground.value
+                ) {
                     if (!thirdPartyMenuOpen) {
                         captureSnapshotForPackage(pkg)
                     }
@@ -318,10 +399,12 @@ class MeeGoSystemOverlayService : AccessibilityService() {
             pkg != null &&
             pkg != packageName &&
             pkg != "com.android.systemui" &&
-            !MainActivity.isForeground.value
+            _isScreenInteractive.value &&
+            !MainActivity.isForeground.value &&
+            !MeeGoLockActivity.isForeground.value
         ) {
             captureSnapshotForPackage(pkg) {
-                performGlobalAction(GLOBAL_ACTION_HOME)
+                serviceScope.launch { performGlobalAction(GLOBAL_ACTION_HOME) }
             }
         } else {
             performGlobalAction(GLOBAL_ACTION_HOME)
@@ -343,42 +426,39 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         runCatching {
             takeScreenshot(
                 Display.DEFAULT_DISPLAY,
-                mainExecutor,
+                screenshotExecutor,
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
-                        serviceScope.launch(Dispatchers.Default) {
-                            val hwBuffer = screenshot.hardwareBuffer
-                            var hwBitmap: Bitmap? = null
-                            var swBitmap: Bitmap? = null
-                            var scaled: Bitmap? = null
-                            try {
-                                hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
-                                if (hwBitmap != null) {
-                                    swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
-                                    if (swBitmap != null) {
-                                        // Preserve true device resolution aspect ratio (e.g. 720x1600 -> 360x800)
-                                        val targetH = ((SNAPSHOT_TARGET_WIDTH.toFloat() * swBitmap.height.toFloat()) /
-                                            swBitmap.width.toFloat()).roundToInt().coerceAtLeast(360)
-                                        scaled = Bitmap.createScaledBitmap(
-                                            swBitmap,
-                                            SNAPSHOT_TARGET_WIDTH,
-                                            targetH,
-                                            true,
-                                        )
-                                        TaskSnapshotCache.put(targetPkg, scaled.asImageBitmap())
-                                    }
+                        val hwBuffer = screenshot.hardwareBuffer
+                        var hwBitmap: Bitmap? = null
+                        var swBitmap: Bitmap? = null
+                        var scaled: Bitmap? = null
+                        try {
+                            hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                            if (hwBitmap != null) {
+                                swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                if (swBitmap != null) {
+                                    // Preserve exact device aspect ratio (e.g. 720x1600 -> 360x800)
+                                    val targetH = ((SNAPSHOT_TARGET_WIDTH.toFloat() * swBitmap.height.toFloat()) /
+                                        swBitmap.width.toFloat()).roundToInt().coerceAtLeast(360)
+                                    scaled = Bitmap.createScaledBitmap(
+                                        swBitmap,
+                                        SNAPSHOT_TARGET_WIDTH,
+                                        targetH,
+                                        true,
+                                    )
+                                    TaskSnapshotCache.put(targetPkg, scaled.asImageBitmap())
                                 }
-                            } finally {
-                                if (swBitmap != null && swBitmap !== scaled) swBitmap.recycle()
-                                hwBitmap?.recycle()
-                                hwBuffer.close()
                             }
+                        } finally {
+                            if (swBitmap != null && swBitmap !== scaled) swBitmap.recycle()
+                            hwBitmap?.recycle()
+                            hwBuffer.close()
                         }
                         onComplete?.invoke()
                     }
 
                     override fun onFailure(errorCode: Int) {
-                        // Ignore rate limits or ERROR_TAKE_SCREENSHOT_SECURE_WINDOW so card retains fallback state.
                         onComplete?.invoke()
                     }
                 },
@@ -388,14 +468,11 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         }
     }
 
-    private fun updateOverlayBounds(launcherForeground: Boolean, expanded: Boolean) {
+    private fun updateOverlayBounds(suppressOverlay: Boolean, expanded: Boolean) {
         val params = layoutParams ?: return
         val view = overlayView ?: return
-        val edgeVisible = !launcherForeground && MeeGoPreferences.edgeSwipeEnabled.value && !expanded
-        val vis = if (edgeVisible) View.VISIBLE else View.GONE
-        leftEdgeStrip?.visibility = vis
-        rightEdgeStrip?.visibility = vis
-        if (launcherForeground) {
+        syncEdgeStripsVisibility()
+        if (suppressOverlay) {
             params.width = 0
             params.height = 0
             params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -420,6 +497,7 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         super.onDestroy()
         captureLoopJob?.cancel()
         serviceScope.cancel()
+        screenshotExecutor.shutdownNow()
         if (instance === this) instance = null
         runCatching { unregisterReceiver(screenReceiver) }
         overlayView?.let { runCatching { windowManager.removeView(it) } }
@@ -455,9 +533,13 @@ private class OverlayLifecycleOwner :
 private fun ThirdPartyOverlayHost(
     statusBarHeightPx: Int,
     systemController: SystemController,
-    onWindowModeChange: (launcherForeground: Boolean, expanded: Boolean) -> Unit,
+    onWindowModeChange: (suppressOverlay: Boolean, expanded: Boolean) -> Unit,
 ) {
     val launcherForeground by MainActivity.isForeground.collectAsState()
+    val lockForeground by MeeGoLockActivity.isForeground.collectAsState()
+    val screenInteractive by MeeGoSystemOverlayService.isScreenInteractive.collectAsState()
+    val suppressOverlay = launcherForeground || lockForeground || !screenInteractive
+
     val scope = rememberCoroutineScope()
     var menuOpen by remember { mutableStateOf(false) }
     var quickState by remember { mutableStateOf(QuickSettingsState()) }
@@ -473,31 +555,40 @@ private fun ThirdPartyOverlayHost(
         with(density) { statusBarHeightPx.toDp() }
     }
 
-    LaunchedEffect(launcherForeground) {
-        if (launcherForeground) menuOpen = false
+    LaunchedEffect(suppressOverlay) {
+        if (suppressOverlay) menuOpen = false
     }
 
-    LaunchedEffect(launcherForeground, menuOpen) {
-        onWindowModeChange(launcherForeground, menuOpen)
-        if (!launcherForeground && menuOpen) {
-            quickState = systemController.readCurrentState()
-            volumePercent = systemController.readMediaVolumePercent()
+    LaunchedEffect(suppressOverlay, menuOpen) {
+        onWindowModeChange(suppressOverlay, menuOpen)
+        if (!suppressOverlay && menuOpen) {
+            val (qs, vol) = withContext(Dispatchers.IO) {
+                systemController.readCurrentState() to systemController.readMediaVolumePercent()
+            }
+            quickState = qs
+            volumePercent = vol
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(suppressOverlay) {
+        if (suppressOverlay) return@LaunchedEffect
         while (true) {
             clockText = clockFormatter.format(Date())
-            val (pct, charging) = systemController.readBatteryStatus()
-            batteryPct = pct
-            isCharging = charging
-            quickState = systemController.readCurrentState()
-            volumePercent = systemController.readMediaVolumePercent()
-            delay(15_000L)
+            val snap = withContext(Dispatchers.IO) {
+                val (pct, charging) = systemController.readBatteryStatus()
+                val qs = systemController.readCurrentState()
+                val vol = systemController.readMediaVolumePercent()
+                Triple(pct to charging, qs, vol)
+            }
+            batteryPct = snap.first.first
+            isCharging = snap.first.second
+            quickState = snap.second
+            volumePercent = snap.third
+            delay(20_000L)
         }
     }
 
-    if (launcherForeground) return
+    if (suppressOverlay) return
 
     val hasUnread = remember(notifications) { notifications.any { it.isUnread } }
 
@@ -530,7 +621,7 @@ private fun ThirdPartyOverlayHost(
                     }
                     if (toggledSilently) {
                         delay(350L)
-                        quickState = systemController.readCurrentState()
+                        quickState = withContext(Dispatchers.IO) { systemController.readCurrentState() }
                     } else {
                         menuOpen = false
                     }
@@ -543,7 +634,7 @@ private fun ThirdPartyOverlayHost(
                     }
                     if (toggledSilently) {
                         delay(350L)
-                        quickState = systemController.readCurrentState()
+                        quickState = withContext(Dispatchers.IO) { systemController.readCurrentState() }
                     } else {
                         menuOpen = false
                     }
@@ -556,7 +647,7 @@ private fun ThirdPartyOverlayHost(
                     }
                     if (toggledSilently) {
                         delay(350L)
-                        quickState = systemController.readCurrentState()
+                        quickState = withContext(Dispatchers.IO) { systemController.readCurrentState() }
                     } else {
                         menuOpen = false
                     }

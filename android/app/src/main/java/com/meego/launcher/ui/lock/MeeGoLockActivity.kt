@@ -1,9 +1,12 @@
 package com.meego.launcher.ui.lock
 
+import android.app.ActivityOptions
 import android.app.KeyguardManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
@@ -16,10 +19,8 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -51,12 +52,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -67,7 +70,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.lifecycleScope
+import com.meego.launcher.MeeGoApplication
 import com.meego.launcher.data.AppRepository
 import com.meego.launcher.data.SystemController
 import com.meego.launcher.domain.model.MeeGoAppItem
@@ -81,43 +84,65 @@ import com.meego.launcher.ui.theme.MeeGoColors
 import com.meego.launcher.ui.theme.MeeGoMotion
 import com.meego.launcher.ui.theme.MeeGoTheme
 import com.meego.launcher.ui.theme.MeeGoTypography
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Authentic Nokia N950 / N9 MeeGo 1.2 Harmattan Bokeh Lock Screen & AMOLED Glance (Walkthrough 00:40–01:25).
- * - Active Lock Screen: Dark cyan Harmattan bokeh wallpaper + 60.sp Light tnum clock + date.
- * - Direct Swipe-from-Notification Bar: Swipe sideways from bottom bar to unlock straight into that app.
- * - Swipe-Up-and-Hold (~25%): Peels up bottom of lock sheet to reveal 4 quick-launch squircles underneath.
- * - Double-Tap: Toggles Standby AMOLED Glance (#000000 + dim #B3FFFFFF clock + minute burn-in pixel shift).
+ * Authentic Nokia N950 / N9 MeeGo 1.2 Harmattan Bokeh Lock Screen & AMOLED Glance.
+ * - Pre-staged silently on ACTION_SCREEN_OFF (showWhenLocked=true, turnScreenOn=false, zero window animation)
+ *   so Frame 0 on screen wake is MeeGo instead of flashing One UI Lock Screen.
+ * - Per-notification swipe-right directly unlocks & launches that notification's app (BAL-allowed PendingIntent).
+ * - Swipe-up-and-hold (~25%) reveals 4 quick-launch squircles underneath (Phone, Camera, Browser, Messages).
+ * - Double-tap toggles pitch-black AMOLED Glance with minute burn-in pixel shift.
  */
 class MeeGoLockActivity : ComponentActivity() {
+
+    companion object {
+        const val EXTRA_IS_PREVIEW = "is_preview"
+        private val _isForeground = MutableStateFlow(false)
+        val isForeground: StateFlow<Boolean> = _isForeground.asStateFlow()
+    }
 
     private lateinit var appRepository: AppRepository
     private lateinit var iconEngine: IconPackEngine
     private lateinit var systemController: SystemController
 
+    private var resetGeneration by mutableIntStateOf(0)
+    private var isPreview: Boolean = false
+
+    private val userPresentReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_USER_PRESENT && !isPreview) {
+                finishNoAnim()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        disableWindowAnimations()
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
-            setTurnScreenOn(true)
+            setTurnScreenOn(false)
         }
-        val controller = WindowInsetsControllerCompat(window, window.decorView)
-        controller.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.systemBars())
-        controller.isAppearanceLightStatusBars = false
+        hideSystemBars()
 
-        appRepository = AppRepository(applicationContext, lifecycleScope)
-        iconEngine = IconPackEngine(applicationContext)
-        systemController = SystemController(applicationContext)
+        isPreview = intent?.getBooleanExtra(EXTRA_IS_PREVIEW, false) == true
+        val app = MeeGoApplication.instance
+        appRepository = app.appRepository
+        iconEngine = app.iconEngine
+        systemController = app.systemController
 
         onBackPressedDispatcher.addCallback(
             this,
@@ -126,9 +151,14 @@ class MeeGoLockActivity : ComponentActivity() {
             },
         )
 
+        runCatching {
+            registerReceiver(userPresentReceiver, IntentFilter(Intent.ACTION_USER_PRESENT))
+        }
+
         setContent {
             MeeGoTheme {
                 HarmattanBokehLockScreen(
+                    resetGeneration = resetGeneration,
                     appRepository = appRepository,
                     iconEngine = iconEngine,
                     systemController = systemController,
@@ -136,34 +166,30 @@ class MeeGoLockActivity : ComponentActivity() {
                         unlockAndRun {
                             startActivity(
                                 Intent(this, MainActivity::class.java).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                                    addFlags(
+                                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                            Intent.FLAG_ACTIVITY_NO_ANIMATION,
+                                    )
                                     putExtra("open_pane", targetPane)
                                 },
                             )
-                            finish()
+                            finishNoAnim()
                         }
                     },
                     onUnlockToNotification = { notif ->
                         unlockAndRun {
-                            val opened = runCatching {
-                                notif.contentIntent?.send()
-                                notif.contentIntent != null
-                            }.getOrDefault(false)
+                            val opened = sendNotificationPendingIntent(this, notif.contentIntent)
                             if (!opened) {
-                                startActivity(
-                                    Intent(this, MainActivity::class.java).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                                        putExtra("open_pane", 0)
-                                    },
-                                )
+                                appRepository.launchPackage(notif.packageName)
                             }
-                            finish()
+                            finishNoAnim()
                         }
                     },
-                    onLaunchShortcut = { app ->
+                    onLaunchShortcut = { appItem ->
                         unlockAndRun {
-                            appRepository.launchApp(app)
-                            finish()
+                            appRepository.launchApp(appItem)
+                            finishNoAnim()
                         }
                     },
                 )
@@ -171,9 +197,56 @@ class MeeGoLockActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        isPreview = intent.getBooleanExtra(EXTRA_IS_PREVIEW, false)
+        resetGeneration++
+    }
+
+    override fun onResume() {
+        super.onResume()
+        _isForeground.value = true
+        hideSystemBars()
+        resetGeneration++
+    }
+
+    override fun onPause() {
+        _isForeground.value = false
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        _isForeground.value = false
+        runCatching { unregisterReceiver(userPresentReceiver) }
         super.onDestroy()
-        appRepository.dispose()
+    }
+
+    private fun hideSystemBars() {
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+    }
+
+    private fun disableWindowAnimations() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
+    }
+
+    private fun finishNoAnim() {
+        finish()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
     }
 
     private fun unlockAndRun(action: () -> Unit) {
@@ -183,7 +256,9 @@ class MeeGoLockActivity : ComponentActivity() {
                 this,
                 object : KeyguardManager.KeyguardDismissCallback() {
                     override fun onDismissSucceeded() = action()
-                    override fun onDismissCancelled() = Unit
+                    override fun onDismissCancelled() {
+                        resetGeneration++
+                    }
                 },
             )
         } else {
@@ -192,8 +267,26 @@ class MeeGoLockActivity : ComponentActivity() {
     }
 }
 
+private fun sendNotificationPendingIntent(context: Context, intent: PendingIntent?): Boolean {
+    if (intent == null) return false
+    return runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val opts = ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                )
+                .toBundle()
+            intent.send(context, 0, null, null, null, null, opts)
+        } else {
+            intent.send()
+        }
+        true
+    }.getOrDefault(false)
+}
+
 @Composable
 private fun HarmattanBokehLockScreen(
+    resetGeneration: Int,
     appRepository: AppRepository,
     iconEngine: IconPackEngine,
     systemController: SystemController,
@@ -205,7 +298,7 @@ private fun HarmattanBokehLockScreen(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
-    val unlockThresholdPx = remember(density) { with(density) { 120.dp.toPx() } }
+    val unlockThresholdPx = remember(density) { with(density) { 112.dp.toPx() } }
     val peekShelfHeightPx = remember(density) { with(density) { 108.dp.toPx() } }
     val peekMinDragPx = remember(density) { with(density) { 44.dp.toPx() } }
     val fullUpUnlockPx = remember(density) { with(density) { 175.dp.toPx() } }
@@ -221,15 +314,27 @@ private fun HarmattanBokehLockScreen(
 
     val apps by appRepository.apps.collectAsState()
     val allNotifications by MeeGoNotificationListener.notifications.collectAsState()
-    val unreadNotifs = remember(allNotifications) { allNotifications.filter { !it.isOngoing } }
+    val visibleNotifs = remember(allNotifications) {
+        allNotifications.filter { !it.isOngoing }.take(3)
+    }
 
     val clockFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val dateFormat = remember { SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()) }
 
+    // Always reset gestures & sheet offsets on display wake / onResume so it is never stuck
+    LaunchedEffect(resetGeneration) {
+        shortcutsRevealed = false
+        glanceOnly = false
+        sheetX.snapTo(0f)
+        sheetY.snapTo(0f)
+        now = Date()
+        batteryPct = withContext(Dispatchers.IO) { systemController.readBatteryPercent() }
+    }
+
     LaunchedEffect(Unit) {
         while (true) {
             now = Date()
-            batteryPct = systemController.readBatteryPercent()
+            batteryPct = withContext(Dispatchers.IO) { systemController.readBatteryPercent() }
             minuteTick++
             delay(60_000L)
         }
@@ -269,7 +374,7 @@ private fun HarmattanBokehLockScreen(
             .fillMaxSize()
             .background(MeeGoColors.CanvasPureBlack),
     ) {
-        // Underlying Bottom Shelf: 4 N9 Quick-Launch Squircles revealed on swipe-up-and-hold (01:12–01:21)
+        // Underlying Bottom Shelf: 4 N9 Quick-Launch Squircles revealed on swipe-up-and-hold
         if (!glanceOnly && shortcuts.isNotEmpty()) {
             Row(
                 modifier = Modifier
@@ -305,15 +410,15 @@ private fun HarmattanBokehLockScreen(
             }
         }
 
-        // Rigid Lock Screen Glass Sheet (peels sideways to unlock, or peels up 25% to reveal shortcuts)
-        val sheetAlpha = (1f - (abs(sheetX.value) / (unlockThresholdPx * 3f))).coerceIn(0.3f, 1f)
+        // Rigid Lock Screen Glass Sheet: reads sheetX/sheetY strictly inside graphicsLayer (0 recompositions/frame!)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    translationX = sheetX.value
+                    val tx = sheetX.value
+                    translationX = tx
                     translationY = sheetY.value
-                    alpha = sheetAlpha
+                    alpha = (1f - (abs(tx) / (unlockThresholdPx * 3.2f))).coerceIn(0.35f, 1f)
                 }
                 .pointerInput(glanceOnly, shortcutsRevealed) {
                     detectTapGestures(
@@ -338,12 +443,12 @@ private fun HarmattanBokehLockScreen(
                             val dy = sheetY.value
                             scope.launch {
                                 when {
-                                    // Horizontal peel unlock (00:50–00:53)
+                                    // Horizontal glass-sheet unlock
                                     abs(dx) > unlockThresholdPx -> {
                                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                         sheetX.animateTo(
                                             if (dx >= 0) 950f else -950f,
-                                            tween(200, easing = FastOutSlowInEasing),
+                                            tween(180, easing = FastOutSlowInEasing),
                                         )
                                         onUnlockToHome(1)
                                     }
@@ -353,12 +458,12 @@ private fun HarmattanBokehLockScreen(
                                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                         sheetY.animateTo(
                                             -1600f,
-                                            tween(200, easing = FastOutSlowInEasing),
+                                            tween(180, easing = FastOutSlowInEasing),
                                         )
                                         onUnlockToHome(1)
                                     }
 
-                                    // Swipe-up-and-hold (~25%) reveals 4 shortcut icons underneath (01:12–01:18)
+                                    // Swipe-up-and-hold (~25%) reveals 4 shortcut icons underneath
                                     !glanceOnly && dy < -peekMinDragPx -> {
                                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                         shortcutsRevealed = true
@@ -397,7 +502,7 @@ private fun HarmattanBokehLockScreen(
                     )
                 },
         ) {
-            // Background: Atmospheric N9 Cyan Bokeh Wallpaper vs. Pitch-Black AMOLED Glance
+            // Cached Atmospheric N9 Cyan Bokeh Wallpaper vs. Pitch-Black AMOLED Glance
             if (glanceOnly) {
                 Box(
                     modifier = Modifier
@@ -440,11 +545,11 @@ private fun HarmattanBokehLockScreen(
                             .size(6.dp)
                             .clip(CircleShape)
                             .background(
-                                if (unreadNotifs.isNotEmpty()) MeeGoColors.MeeGoCyanGlow else Color(0x66FFFFFF),
+                                if (visibleNotifs.isNotEmpty()) MeeGoColors.MeeGoCyanGlow else Color(0x66FFFFFF),
                             ),
                     )
                     BasicText(
-                        text = "$batteryPct% · ${unreadNotifs.size} events",
+                        text = "$batteryPct% · ${allNotifications.count { !it.isOngoing }} events",
                         style = MeeGoTypography.CardBody.copy(
                             color = if (glanceOnly) MeeGoColors.InkMuted else Color(0xB3FFFFFF),
                         ),
@@ -452,7 +557,8 @@ private fun HarmattanBokehLockScreen(
                 }
             }
 
-            // Bottom Translucent Notification Bar: Swipe sideways FROM this bar to jump straight into the app (01:00–01:05)
+            // Stacked Translucent Lock Screen Notification Rows:
+            // Swipe any individual notification RIGHT to unlock directly into that app!
             AnimatedVisibility(
                 visible = !glanceOnly,
                 enter = fadeIn(tween(180)),
@@ -461,86 +567,17 @@ private fun HarmattanBokehLockScreen(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth(),
             ) {
-                val primaryNotif = unreadNotifs.firstOrNull()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding(),
                 ) {
-                    if (primaryNotif != null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(1.dp)
-                                .background(Color(0x33FFFFFF)),
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Color(0xCC070B10))
-                                .pointerInput(primaryNotif.key) {
-                                    detectHorizontalDragGestures(
-                                        onDragEnd = {
-                                            if (abs(sheetX.value) > unlockThresholdPx * 0.7f) {
-                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                                scope.launch {
-                                                    sheetX.animateTo(
-                                                        if (sheetX.value >= 0) 950f else -950f,
-                                                        tween(180, easing = FastOutSlowInEasing),
-                                                    )
-                                                    onUnlockToNotification(primaryNotif)
-                                                }
-                                            } else {
-                                                scope.launch { sheetX.animateTo(0f, MeeGoMotion.harmattanSpring()) }
-                                            }
-                                        },
-                                        onHorizontalDrag = { change, dragAmount ->
-                                            change.consume()
-                                            scope.launch { sheetX.snapTo(sheetX.value + dragAmount) }
-                                        },
-                                    )
-                                }
-                                .clickable {
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    onUnlockToNotification(primaryNotif)
-                                }
-                                .padding(horizontal = 20.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val iconBmp = primaryNotif.avatarBitmap ?: primaryNotif.appIconBitmap
-                            if (iconBmp != null) {
-                                Image(
-                                    bitmap = iconBmp.asImageBitmap(),
-                                    contentDescription = primaryNotif.appName,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(SquircleShape),
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                val headline = if (unreadNotifs.size > 1) {
-                                    "${unreadNotifs.size} notifications · ${primaryNotif.title}"
-                                } else {
-                                    primaryNotif.title
-                                }
-                                BasicText(
-                                    text = headline,
-                                    style = MeeGoTypography.NotificationTitle,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                BasicText(
-                                    text = primaryNotif.body.ifBlank { "Swipe to open ${primaryNotif.appName}" },
-                                    style = MeeGoTypography.CardBody.copy(color = Color(0xCCFFFFFF)),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            BasicText(
-                                text = primaryNotif.timeLabel,
-                                style = MeeGoTypography.CardBody.copy(color = Color(0x99FFFFFF)),
+                    if (visibleNotifs.isNotEmpty()) {
+                        visibleNotifs.forEach { notif ->
+                            SwipeableLockNotificationRow(
+                                notif = notif,
+                                resetGeneration = resetGeneration,
+                                onSwipeRightOpen = { onUnlockToNotification(notif) },
                             )
                         }
                     } else {
@@ -563,43 +600,179 @@ private fun HarmattanBokehLockScreen(
 }
 
 /**
- * Procedural Nokia N950/N9 Harmattan dark-cyan bokeh wallpaper (Walkthrough 00:41, 01:11).
+ * Individual Nokia N9 lock-screen notification banner:
+ * - Dragging RIGHT slides the banner 1:1 across a Nokia Blue reveal rail.
+ * - Releasing past 96dp (or quick rightward flick) unlocks straight into that notification's app.
+ * - Pocket-safe: plain taps do not accidentally unlock.
+ */
+@Composable
+private fun SwipeableLockNotificationRow(
+    notif: MeeGoNotificationItem,
+    resetGeneration: Int,
+    onSwipeRightOpen: () -> Unit,
+) {
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val openThresholdPx = remember(density) { with(density) { 96.dp.toPx() } }
+    val flickVelocityPx = remember(density) { with(density) { 550.dp.toPx() } }
+
+    val rowDragX = remember(notif.key) { Animatable(0f) }
+    val velocityTracker = remember(notif.key) { VelocityTracker() }
+
+    LaunchedEffect(resetGeneration) {
+        rowDragX.snapTo(0f)
+    }
+
+    val rawIcon = notif.avatarBitmap ?: notif.appIconBitmap
+    val iconImage = remember(rawIcon) { rawIcon?.asImageBitmap() }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Color(0x2EFFFFFF)),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MeeGoColors.NokiaMeeGoBlue.copy(alpha = 0.28f)),
+        ) {
+            // Subtle hint revealed as the user swipes the notification right
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                BasicText(
+                    text = "Open ${notif.appName} →",
+                    style = MeeGoTypography.NotificationTitle.copy(color = MeeGoColors.InkPrimary),
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        translationX = rowDragX.value
+                    }
+                    .background(Color(0xD9070B10))
+                    .pointerInput(notif.key, openThresholdPx) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { velocityTracker.resetTracking() },
+                            onDragEnd = {
+                                val vx = velocityTracker.calculateVelocity().x
+                                val curX = rowDragX.value
+                                scope.launch {
+                                    if (curX >= openThresholdPx || (curX >= openThresholdPx * 0.35f && vx > flickVelocityPx)) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        rowDragX.animateTo(
+                                            960f,
+                                            tween(160, easing = FastOutSlowInEasing),
+                                        )
+                                        onSwipeRightOpen()
+                                    } else {
+                                        rowDragX.animateTo(0f, MeeGoMotion.harmattanSpring())
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                scope.launch { rowDragX.animateTo(0f, MeeGoMotion.harmattanSpring()) }
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                val next = (rowDragX.value + dragAmount).coerceAtLeast(0f)
+                                if (next > 0f || rowDragX.value > 0f) {
+                                    change.consume()
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    scope.launch { rowDragX.snapTo(next) }
+                                }
+                            },
+                        )
+                    }
+                    .padding(horizontal = 20.dp, vertical = 13.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (iconImage != null) {
+                    Image(
+                        bitmap = iconImage,
+                        contentDescription = notif.appName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(SquircleShape),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    BasicText(
+                        text = notif.title,
+                        style = MeeGoTypography.NotificationTitle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    BasicText(
+                        text = notif.body.ifBlank { "Swipe right to open ${notif.appName}" },
+                        style = MeeGoTypography.CardBody.copy(color = Color(0xCCFFFFFF)),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicText(
+                    text = "${notif.timeLabel}  ›",
+                    style = MeeGoTypography.CardBody.copy(color = Color(0xAAFFFFFF)),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Cached Nokia N950/N9 Harmattan dark-cyan bokeh wallpaper.
+ * Uses drawWithCache so all gradient shaders are allocated ONCE per screen size (zero per-frame allocs).
  */
 @Composable
 private fun HarmattanBokehBackground(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        drawRect(
-            brush = Brush.verticalGradient(
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val baseBrush = Brush.verticalGradient(
                 colors = listOf(
                     Color(0xFF001424),
                     Color(0xFF003862),
                     Color(0xFF00538A),
                     Color(0xFF021626),
                 ),
-            ),
-        )
-        val w = size.width
-        val h = size.height
-        val orbs = listOf(
-            Triple(Offset(w * 0.22f, h * 0.28f), w * 0.24f, Color(0x331A9FFF)),
-            Triple(Offset(w * 0.78f, h * 0.22f), w * 0.30f, Color(0x286BD1FF)),
-            Triple(Offset(w * 0.55f, h * 0.48f), w * 0.38f, Color(0x260072C6)),
-            Triple(Offset(w * 0.16f, h * 0.62f), w * 0.22f, Color(0x38FFFFFF)),
-            Triple(Offset(w * 0.84f, h * 0.58f), w * 0.18f, Color(0x2E8CE0FF)),
-            Triple(Offset(w * 0.42f, h * 0.74f), w * 0.28f, Color(0x220072C6)),
-            Triple(Offset(w * 0.66f, h * 0.36f), w * 0.11f, Color(0x40FFFFFF)),
-            Triple(Offset(w * 0.30f, h * 0.45f), w * 0.08f, Color(0x33FFFFFF)),
-        )
-        orbs.forEach { (center, radius, color) ->
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(color, Color.Transparent),
-                    center = center,
-                    radius = radius,
-                ),
-                radius = radius,
-                center = center,
             )
-        }
-    }
+            val orbSpecs = listOf(
+                Triple(Offset(w * 0.22f, h * 0.28f), w * 0.24f, Color(0x331A9FFF)),
+                Triple(Offset(w * 0.78f, h * 0.22f), w * 0.30f, Color(0x286BD1FF)),
+                Triple(Offset(w * 0.55f, h * 0.48f), w * 0.38f, Color(0x260072C6)),
+                Triple(Offset(w * 0.16f, h * 0.62f), w * 0.22f, Color(0x38FFFFFF)),
+                Triple(Offset(w * 0.84f, h * 0.58f), w * 0.18f, Color(0x2E8CE0FF)),
+                Triple(Offset(w * 0.42f, h * 0.74f), w * 0.28f, Color(0x220072C6)),
+                Triple(Offset(w * 0.66f, h * 0.36f), w * 0.11f, Color(0x40FFFFFF)),
+                Triple(Offset(w * 0.30f, h * 0.45f), w * 0.08f, Color(0x33FFFFFF)),
+            ).map { (center, radius, color) ->
+                Triple(
+                    center,
+                    radius,
+                    Brush.radialGradient(
+                        colors = listOf(color, Color.Transparent),
+                        center = center,
+                        radius = radius,
+                    ),
+                )
+            }
+            onDrawBehind {
+                drawRect(brush = baseBrush)
+                for ((center, radius, brush) in orbSpecs) {
+                    drawCircle(brush = brush, radius = radius, center = center)
+                }
+            }
+        },
+    )
 }

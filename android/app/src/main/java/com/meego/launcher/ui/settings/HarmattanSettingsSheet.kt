@@ -103,7 +103,8 @@ fun HarmattanSettingsOverlay(
                     onDismiss()
                     context.startActivity(
                         Intent(context, MeeGoLockActivity::class.java).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                            putExtra(MeeGoLockActivity.EXTRA_IS_PREVIEW, true)
                         },
                     )
                 },
