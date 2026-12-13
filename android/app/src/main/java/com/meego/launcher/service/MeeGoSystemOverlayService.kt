@@ -6,10 +6,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
+import android.os.Build
+import android.view.Display
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -21,6 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.Lifecycle
@@ -36,31 +41,49 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.meego.launcher.data.SystemController
 import com.meego.launcher.domain.model.QuickSettingsState
+import com.meego.launcher.engine.TaskSnapshotCache
 import com.meego.launcher.ui.components.HarmattanStatusBar
 import com.meego.launcher.ui.components.HarmattanStatusMenuOverlay
 import com.meego.launcher.ui.home.MainActivity
 import com.meego.launcher.ui.lock.MeeGoLockActivity
 import com.meego.launcher.ui.settings.MeeGoPreferences
 import com.meego.launcher.ui.theme.MeeGoTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * Module D: Global #000000 Status Bar Strip & Pull-Down Status Menu over third-party apps.
- * Yields automatically when MainActivity is in foreground (MainActivity renders its own in-tree
- * single-Window status bar & status menu with zero One UI bleed-through).
+ * Module D: Global #000000 Status Bar Strip & Pull-Down Status Menu over third-party apps,
+ * plus Android 11+ AccessibilityService.takeScreenshot() capture pipeline for Open Applications.
  */
 @SuppressLint("AccessibilityPolicy")
 class MeeGoSystemOverlayService : AccessibilityService() {
 
     companion object {
+        private const val SNAPSHOT_WIDTH = 360
+        private const val SNAPSHOT_HEIGHT = 640
+        private const val CAPTURE_DELAY_MS = 1500L
+        private const val MIN_RATE_LIMIT_MS = 1200L
+
         private val _overlayHeightPx = MutableStateFlow(0)
         val overlayHeightPx: StateFlow<Int> = _overlayHeightPx.asStateFlow()
+
+        @Volatile
+        private var instance: MeeGoSystemOverlayService? = null
+
+        fun captureAndGoHome() {
+            instance?.captureForegroundAndGoHome()
+        }
     }
 
     private lateinit var windowManager: WindowManager
@@ -69,6 +92,13 @@ class MeeGoSystemOverlayService : AccessibilityService() {
     private var layoutParams: WindowManager.LayoutParams? = null
     private var lifecycleOwner: OverlayLifecycleOwner? = null
     private var statusBarHeightPx: Int = 64
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var pendingCaptureJob: Job? = null
+    @Volatile
+    private var currentForegroundPackage: String? = null
+    @Volatile
+    private var lastCaptureAtMs: Long = 0L
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -86,7 +116,7 @@ class MeeGoSystemOverlayService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        serviceInfo = serviceInfo?.apply { eventTypes = 0 }
+        instance = this
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         systemController = SystemController(this)
 
@@ -141,6 +171,98 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         runCatching { registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_ON)) }
     }
 
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg.isBlank() || pkg == packageName || pkg == "com.android.systemui") return
+
+        val isNewForeground = currentForegroundPackage != pkg
+        currentForegroundPackage = pkg
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && isNewForeground) {
+            pendingCaptureJob?.cancel()
+            pendingCaptureJob = serviceScope.launch {
+                delay(CAPTURE_DELAY_MS)
+                if (currentForegroundPackage == pkg && !MainActivity.isForeground.value) {
+                    captureSnapshotForPackage(pkg)
+                }
+            }
+        }
+    }
+
+    fun captureForegroundAndGoHome() {
+        val pkg = currentForegroundPackage
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            pkg != null &&
+            pkg != packageName &&
+            pkg != "com.android.systemui" &&
+            !MainActivity.isForeground.value
+        ) {
+            captureSnapshotForPackage(pkg) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+        } else {
+            performGlobalAction(GLOBAL_ACTION_HOME)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun captureSnapshotForPackage(
+        targetPkg: String,
+        onComplete: (() -> Unit)? = null,
+    ) {
+        val now = System.currentTimeMillis()
+        if (now - lastCaptureAtMs < MIN_RATE_LIMIT_MS) {
+            onComplete?.invoke()
+            return
+        }
+        lastCaptureAtMs = now
+
+        runCatching {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        serviceScope.launch(Dispatchers.Default) {
+                            val hwBuffer = screenshot.hardwareBuffer
+                            var hwBitmap: Bitmap? = null
+                            var swBitmap: Bitmap? = null
+                            var scaled: Bitmap? = null
+                            try {
+                                hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                                if (hwBitmap != null) {
+                                    swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                    if (swBitmap != null) {
+                                        scaled = Bitmap.createScaledBitmap(
+                                            swBitmap,
+                                            SNAPSHOT_WIDTH,
+                                            SNAPSHOT_HEIGHT,
+                                            true,
+                                        )
+                                        TaskSnapshotCache.put(targetPkg, scaled.asImageBitmap())
+                                    }
+                                }
+                            } finally {
+                                if (swBitmap != null && swBitmap !== scaled) swBitmap.recycle()
+                                hwBitmap?.recycle()
+                                hwBuffer.close()
+                            }
+                        }
+                        onComplete?.invoke()
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        // Ignore rate limits or ERROR_TAKE_SCREENSHOT_SECURE_WINDOW so card retains fallback state.
+                        onComplete?.invoke()
+                    }
+                },
+            )
+        }.onFailure {
+            onComplete?.invoke()
+        }
+    }
+
     private fun updateOverlayBounds(launcherForeground: Boolean, expanded: Boolean) {
         val params = layoutParams ?: return
         val view = overlayView ?: return
@@ -156,7 +278,6 @@ class MeeGoSystemOverlayService : AccessibilityService() {
             } else {
                 statusBarHeightPx
             }
-            // Keep FLAG_NOT_FOCUSABLE even when expanded so One UI status bar does not bleed through!
             params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
@@ -164,12 +285,13 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         runCatching { windowManager.updateViewLayout(view, params) }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
-
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
         super.onDestroy()
+        pendingCaptureJob?.cancel()
+        serviceScope.cancel()
+        if (instance === this) instance = null
         runCatching { unregisterReceiver(screenReceiver) }
         overlayView?.let { runCatching { windowManager.removeView(it) } }
         lifecycleOwner?.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
@@ -246,7 +368,6 @@ private fun ThirdPartyOverlayHost(
     val hasUnread = remember(notifications) { notifications.any { it.isUnread } }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Pinned Status Bar (always visible even while curtain is open!)
         HarmattanStatusBar(
             barHeight = exactBarHeightDp,
             clockText = clockText,

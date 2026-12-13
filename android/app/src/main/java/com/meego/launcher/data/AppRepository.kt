@@ -14,6 +14,7 @@ import android.os.UserHandle
 import android.provider.Settings
 import com.meego.launcher.domain.model.MeeGoAppItem
 import com.meego.launcher.domain.model.OpenAppTask
+import com.meego.launcher.engine.TaskSnapshotCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -197,6 +198,7 @@ class AppRepository(
         val target = _openTasks.value.firstOrNull { it.id == taskId } ?: return
         dismissedTaskTimestamps[target.packageName] = System.currentTimeMillis()
         _openTasks.value = _openTasks.value.filterNot { it.id == taskId }
+        TaskSnapshotCache.remove(target.packageName)
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         runCatching { am?.killBackgroundProcesses(target.packageName) }
     }
@@ -209,6 +211,7 @@ class AppRepository(
             runCatching { am?.killBackgroundProcesses(it.packageName) }
         }
         _openTasks.value = emptyList()
+        TaskSnapshotCache.clear()
     }
 
     fun togglePin(appId: String) {
