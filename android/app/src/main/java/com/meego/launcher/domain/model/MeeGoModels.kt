@@ -1,0 +1,70 @@
+package com.meego.launcher.domain.model
+
+import android.app.PendingIntent
+import android.content.ComponentName
+import android.graphics.Bitmap
+import android.os.UserHandle
+import androidx.compose.runtime.Immutable
+
+@Immutable
+data class MeeGoAppItem(
+    val id: String,
+    val label: String,
+    val packageName: String,
+    val componentName: ComponentName,
+    val userHandle: UserHandle,
+    val versionCode: Long,
+    val pinned: Boolean = false,
+)
+
+@Immutable
+data class MeeGoNotificationItem(
+    val key: String,
+    val packageName: String,
+    val appName: String,
+    val title: String,
+    val body: String,
+    val postTimeMillis: Long,
+    val timeLabel: String,
+    val isUnread: Boolean = true,
+    val canReply: Boolean = false,
+    val contentIntent: PendingIntent? = null,
+    val replies: List<String> = emptyList(),
+)
+
+@Immutable
+data class MediaPlaybackState(
+    val packageName: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val isPlaying: Boolean,
+    val positionMs: Long,
+    val durationMs: Long,
+    val albumArt: Bitmap? = null,
+)
+
+@Immutable
+data class OpenAppTask(
+    val id: String,
+    val packageName: String,
+    val appName: String,
+    val previewTitle: String,
+    val previewDetail: String,
+    val lastActiveLabel: String,
+    val lastUsedMillis: Long,
+)
+
+enum class RingerModeState {
+    RING,
+    SILENT,
+}
+
+@Immutable
+data class QuickSettingsState(
+    val ringer: RingerModeState = RingerModeState.RING,
+    val wifiEnabled: Boolean = false,
+    val bluetoothEnabled: Boolean = false,
+    val flashlightEnabled: Boolean = false,
+    val brightnessPercent: Int = 80,
+)

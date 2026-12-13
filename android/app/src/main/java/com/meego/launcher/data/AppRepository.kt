@@ -1,0 +1,212 @@
+package com.meego.launcher.data
+
+import android.app.usage.UsageStatsManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.LauncherActivityInfo
+import android.content.pm.LauncherApps
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Process
+import android.os.UserHandle
+import android.provider.Settings
+import com.meego.launcher.domain.model.MeeGoAppItem
+import com.meego.launcher.domain.model.OpenAppTask
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+
+class AppRepository(
+    private val context: Context,
+    private val scope: CoroutineScope,
+) {
+    private val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
+    private val packageManager = context.packageManager
+    private val prefs = context.getSharedPreferences("meego_launcher_prefs", Context.MODE_PRIVATE)
+
+    private val _apps = MutableStateFlow<List<MeeGoAppItem>>(emptyList())
+    val apps: StateFlow<List<MeeGoAppItem>> = _apps.asStateFlow()
+
+    private val _openTasks = MutableStateFlow<List<OpenAppTask>>(emptyList())
+    val openTasks: StateFlow<List<OpenAppTask>> = _openTasks.asStateFlow()
+
+    private val activityInfoMap = ConcurrentHashMap<String, LauncherActivityInfo>()
+    private val dismissedTaskPackages = mutableSetOf<String>()
+
+    private val callback = object : LauncherApps.Callback() {
+        override fun onPackageRemoved(packageName: String, user: UserHandle) = reloadApps()
+        override fun onPackageAdded(packageName: String, user: UserHandle) = reloadApps()
+        override fun onPackageChanged(packageName: String, user: UserHandle) = reloadApps()
+        override fun onPackagesAvailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) = reloadApps()
+        override fun onPackagesUnavailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) = reloadApps()
+    }
+
+    init {
+        launcherApps.registerCallback(callback)
+        reloadApps()
+    }
+
+    fun dispose() {
+        runCatching { launcherApps.unregisterCallback(callback) }
+    }
+
+    fun getActivityInfo(appId: String): LauncherActivityInfo? = activityInfoMap[appId]
+
+    fun reloadApps() {
+        scope.launch(Dispatchers.IO) {
+            val pinnedIds = prefs.getStringSet("pinned_apps", emptySet()).orEmpty()
+            val user = Process.myUserHandle()
+            val activities = launcherApps.getActivityList(null, user)
+
+            val items = activities
+                .filter { it.componentName.packageName != context.packageName }
+                .map { info ->
+                    val id = "${info.componentName.packageName}/${info.componentName.className}"
+                    activityInfoMap[id] = info
+                    val versionCode = runCatching {
+                        packageManager.getPackageInfo(info.componentName.packageName, 0).longVersionCode
+                    }.getOrDefault(1L)
+
+                    MeeGoAppItem(
+                        id = id,
+                        label = info.label.toString(),
+                        packageName = info.componentName.packageName,
+                        componentName = info.componentName,
+                        userHandle = user,
+                        versionCode = versionCode,
+                        pinned = pinnedIds.contains(id),
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<MeeGoAppItem> { it.pinned }
+                        .thenBy { it.label.lowercase() },
+                )
+
+            _apps.value = items
+            refreshOpenTasksInternal(items)
+        }
+    }
+
+    fun refreshOpenTasks() {
+        scope.launch(Dispatchers.IO) {
+            refreshOpenTasksInternal(_apps.value)
+        }
+    }
+
+    private suspend fun refreshOpenTasksInternal(allApps: List<MeeGoAppItem>) = withContext(Dispatchers.IO) {
+        val appByPkg = allApps.associateBy { it.packageName }
+        val usageStatsManager = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+        val now = System.currentTimeMillis()
+        val stats = usageStatsManager
+            ?.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 1000L * 60 * 60 * 12, now)
+            .orEmpty()
+            .filter {
+                it.lastTimeUsed > 0L &&
+                    it.packageName != context.packageName &&
+                    !dismissedTaskPackages.contains(it.packageName) &&
+                    appByPkg.containsKey(it.packageName)
+            }
+            .sortedByDescending { it.lastTimeUsed }
+            .distinctBy { it.packageName }
+            .take(12)
+
+        val merged = LinkedHashMap<String, OpenAppTask>()
+        for (existing in _openTasks.value) {
+            if (!dismissedTaskPackages.contains(existing.packageName)) {
+                merged[existing.packageName] = existing
+            }
+        }
+        for (s in stats) {
+            val app = appByPkg[s.packageName] ?: continue
+            val existing = merged[s.packageName]
+            if (existing == null || s.lastTimeUsed > existing.lastUsedMillis) {
+                merged[s.packageName] = OpenAppTask(
+                    id = "task_${app.packageName}",
+                    packageName = app.packageName,
+                    appName = app.label,
+                    previewTitle = app.label,
+                    previewDetail = app.packageName,
+                    lastActiveLabel = formatAge(now - s.lastTimeUsed),
+                    lastUsedMillis = s.lastTimeUsed,
+                )
+            }
+        }
+
+        _openTasks.value = merged.values.sortedByDescending { it.lastUsedMillis }
+    }
+
+    fun launchApp(app: MeeGoAppItem) {
+        dismissedTaskPackages.remove(app.packageName)
+        runCatching {
+            launcherApps.startMainActivity(app.componentName, app.userHandle, null, null)
+        }
+        recordTaskLaunch(app)
+    }
+
+    fun launchPackage(packageName: String) {
+        val match = _apps.value.firstOrNull { it.packageName == packageName } ?: return
+        launchApp(match)
+    }
+
+    private fun recordTaskLaunch(app: MeeGoAppItem) {
+        val now = System.currentTimeMillis()
+        val newTask = OpenAppTask(
+            id = "task_${app.packageName}",
+            packageName = app.packageName,
+            appName = app.label,
+            previewTitle = app.label,
+            previewDetail = app.packageName,
+            lastActiveLabel = "Just now",
+            lastUsedMillis = now,
+        )
+        _openTasks.value = listOf(newTask) + _openTasks.value.filterNot { it.packageName == app.packageName }
+    }
+
+    fun dismissTask(taskId: String) {
+        val target = _openTasks.value.firstOrNull { it.id == taskId } ?: return
+        dismissedTaskPackages.add(target.packageName)
+        _openTasks.value = _openTasks.value.filterNot { it.id == taskId }
+    }
+
+    fun clearAllTasks() {
+        _openTasks.value.forEach { dismissedTaskPackages.add(it.packageName) }
+        _openTasks.value = emptyList()
+    }
+
+    fun togglePin(appId: String) {
+        val current = prefs.getStringSet("pinned_apps", emptySet()).orEmpty().toMutableSet()
+        if (current.contains(appId)) current.remove(appId) else current.add(appId)
+        prefs.edit().putStringSet("pinned_apps", current).apply()
+        reloadApps()
+    }
+
+    fun openAppInfo(packageName: String) {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:$packageName")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun uninstallApp(packageName: String) {
+        val intent = Intent(Intent.ACTION_DELETE).apply {
+            data = Uri.parse("package:$packageName")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    private fun formatAge(deltaMs: Long): String {
+        val mins = (deltaMs / 60_000L).coerceAtLeast(0L)
+        return when {
+            mins < 1L -> "Just now"
+            mins < 60L -> "${mins}m ago"
+            else -> "${mins / 60L}h ago"
+        }
+    }
+}

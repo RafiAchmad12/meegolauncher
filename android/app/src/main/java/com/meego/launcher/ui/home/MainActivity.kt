@@ -1,0 +1,119 @@
+package com.meego.launcher.ui.home
+
+import android.app.AppOpsManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.os.Process
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
+import com.meego.launcher.data.AppRepository
+import com.meego.launcher.engine.IconPackEngine
+import com.meego.launcher.service.MeeGoNotificationListener
+import com.meego.launcher.service.MeeGoSystemOverlayService
+import com.meego.launcher.ui.theme.MeeGoTheme
+
+class MainActivity : ComponentActivity() {
+
+    private lateinit var appRepository: AppRepository
+    private lateinit var iconEngine: IconPackEngine
+
+    private var requestedPane by mutableIntStateOf(1)
+    private var notificationAccessEnabled by mutableStateOf(false)
+    private var accessibilityOverlayEnabled by mutableStateOf(false)
+    private var usageAccessGranted by mutableStateOf(false)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        hideSystemBars()
+
+        appRepository = AppRepository(applicationContext, lifecycleScope)
+        iconEngine = IconPackEngine(applicationContext)
+        requestedPane = intent?.getIntExtra("open_pane", 1) ?: 1
+
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    // Home launcher intentionally absorbs back presses like Nokia N9 Swipe UI.
+                }
+            },
+        )
+
+        setContent {
+            MeeGoTheme {
+                MeeGoHomeScreen(
+                    initialPane = requestedPane,
+                    appRepository = appRepository,
+                    iconEngine = iconEngine,
+                    notificationAccessEnabled = notificationAccessEnabled,
+                    accessibilityOverlayEnabled = accessibilityOverlayEnabled,
+                    usageAccessGranted = usageAccessGranted,
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        requestedPane = intent.getIntExtra("open_pane", 1)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+        refreshSystemIntegrationFlags()
+        appRepository.refreshOpenTasks()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        appRepository.dispose()
+    }
+
+    private fun hideSystemBars() {
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    private fun refreshSystemIntegrationFlags() {
+        val enabledNotifs = Settings.Secure.getString(
+            contentResolver,
+            "enabled_notification_listeners",
+        ).orEmpty()
+        val notifComponent = ComponentName(this, MeeGoNotificationListener::class.java).flattenToString()
+        notificationAccessEnabled = enabledNotifs.contains(notifComponent)
+
+        val enabledA11y = Settings.Secure.getString(
+            contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        ).orEmpty()
+        val a11yComponent = ComponentName(this, MeeGoSystemOverlayService::class.java).flattenToString()
+        accessibilityOverlayEnabled = enabledA11y.contains(a11yComponent)
+
+        val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+        @Suppress("DEPRECATION")
+        val mode = appOps.unsafeCheckOpNoThrow(
+            AppOpsManager.OPSTR_GET_USAGE_STATS,
+            Process.myUid(),
+            packageName,
+        )
+        usageAccessGranted = mode == AppOpsManager.MODE_ALLOWED
+    }
+}
