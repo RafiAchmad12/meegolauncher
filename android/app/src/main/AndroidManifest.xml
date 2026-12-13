@@ -12,7 +12,6 @@
     <!-- Status Bar & Quick Toggles -->
     <uses-permission android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
-    <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
@@ -21,13 +20,9 @@
     <!-- Optional Shizuku Privilege Bridge -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
-    <uses-feature
-        android:name="android.hardware.camera.flash"
-        android:required="false" />
-
     <application
         android:name=".MeeGoApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.MeeGoHarmattan">

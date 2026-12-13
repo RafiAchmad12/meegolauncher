@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import rikka.shizuku.Shizuku
+import java.util.concurrent.TimeUnit
 
 enum class ShizukuStatus {
     UNAVAILABLE,
@@ -18,6 +19,13 @@ enum class ShizukuStatus {
  */
 object ShizukuBridge {
     private const val REQUEST_CODE = 1090
+    private const val SHELL_TIMEOUT_SECONDS = 3L
+    private val VALID_PACKAGE_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
+    private val PROTECTED_PACKAGES = setOf(
+        "android",
+        "com.android.systemui",
+        "com.meego.launcher",
+    )
 
     private val _status = MutableStateFlow(ShizukuStatus.UNAVAILABLE)
     val status: StateFlow<ShizukuStatus> = _status.asStateFlow()
@@ -92,14 +100,21 @@ object ShizukuBridge {
         }.getOrNull()
     }
 
+    fun isValidStoppablePackage(packageName: String): Boolean {
+        if (packageName.length !in 3..192) return false
+        if (packageName in PROTECTED_PACKAGES) return false
+        return VALID_PACKAGE_REGEX.matches(packageName)
+    }
+
     fun execShell(vararg command: String): Boolean {
         if (!isAuthorized()) return false
         val method = newProcessMethod ?: return false
         return runCatching {
             val process = method.invoke(null, command, null, null) as? Process ?: return false
-            val exitCode = process.waitFor()
-            process.destroy()
-            exitCode == 0
+            val finished = process.waitFor(SHELL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            val exitCode = if (finished) process.exitValue() else -1
+            if (!finished) process.destroyForcibly() else process.destroy()
+            finished && exitCode == 0
         }.getOrDefault(false)
     }
 
@@ -112,6 +127,8 @@ object ShizukuBridge {
     fun setBluetoothEnabled(enable: Boolean): Boolean =
         execShell("svc", "bluetooth", if (enable) "enable" else "disable")
 
-    fun forceStopPackage(packageName: String): Boolean =
-        execShell("am", "force-stop", packageName)
+    fun forceStopPackage(packageName: String): Boolean {
+        if (!isValidStoppablePackage(packageName)) return false
+        return execShell("am", "force-stop", packageName)
+    }
 }

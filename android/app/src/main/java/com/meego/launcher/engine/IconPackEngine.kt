@@ -41,10 +41,12 @@ class IconPackEngine(private val context: Context) {
         private const val WHITE_LUMINANCE_THRESHOLD = 0.85f
         private const val MEMORY_CACHE_COUNT = 260
 
+        private val UNSAFE_KEY_CHARS = Regex("[^a-zA-Z0-9._-]")
+
         fun buildCacheKey(packageName: String, className: String, versionCode: Long): String =
             "${packageName}_${className}_$versionCode"
-                .replace('/', '_')
-                .replace(':', '_')
+                .replace(UNSAFE_KEY_CHARS, "_")
+                .replace("..", "_")
     }
 
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -128,7 +130,10 @@ class IconPackEngine(private val context: Context) {
         memoryCache.get(cacheKey)?.let { return@withContext it }
 
         val diskFile = File(cacheDir, "$cacheKey.png")
-        if (diskFile.exists()) {
+        val safePath = runCatching {
+            diskFile.canonicalPath.startsWith(cacheDir.canonicalPath + File.separator)
+        }.getOrDefault(false)
+        if (safePath && diskFile.exists()) {
             BitmapFactory.decodeFile(diskFile.absolutePath)?.let { decoded ->
                 val img = decoded.asImageBitmap()
                 memoryCache.put(cacheKey, img)
@@ -143,10 +148,12 @@ class IconPackEngine(private val context: Context) {
         memoryCache.put(cacheKey, imageBitmap)
 
         // Persist PNG & compute Palette asynchronously so UI scroll never stalls
-        backgroundScope.launch(Dispatchers.IO) {
-            runCatching {
-                FileOutputStream(diskFile).use { out ->
-                    squircleBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        if (safePath) {
+            backgroundScope.launch(Dispatchers.IO) {
+                runCatching {
+                    FileOutputStream(diskFile).use { out ->
+                        squircleBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    }
                 }
             }
         }

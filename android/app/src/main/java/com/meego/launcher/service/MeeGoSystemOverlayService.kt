@@ -19,6 +19,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -242,7 +243,14 @@ class MeeGoSystemOverlayService : AccessibilityService() {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
         }
-        runCatching { registerReceiver(screenReceiver, filter) }
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                screenReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -392,6 +400,9 @@ class MeeGoSystemOverlayService : AccessibilityService() {
             lower.contains("honeyboard") ||
             lower.contains("gboard") ||
             lower.contains("swiftkey") ||
+            lower.startsWith("com.samsung.knox") ||
+            lower.startsWith("com.samsung.android.biometrics") ||
+            lower.startsWith("com.samsung.android.authfw") ||
             lower == "com.samsung.android.app.smartcapture"
     }
 

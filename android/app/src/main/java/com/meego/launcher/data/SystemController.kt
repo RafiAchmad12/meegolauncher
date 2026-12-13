@@ -110,7 +110,7 @@ class SystemController(private val context: Context) {
     fun setBrightnessPercent(percent: Int) {
         if (!Settings.System.canWrite(context)) {
             val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
-                data = android.net.Uri.parse("package:${context.packageName}")
+                data = android.net.Uri.fromParts("package", context.packageName, null)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             runCatching { context.startActivity(intent) }
