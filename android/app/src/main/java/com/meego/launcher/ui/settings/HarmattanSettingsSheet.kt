@@ -152,9 +152,9 @@ fun HarmattanSettingsOverlay(
             SettingActionRow(
                 title = "MeeGo Glance on Screen Wake",
                 subtitle = if (a11yActive) {
-                    "Pre-stages N9 Lock Screen on display off"
+                    "Pre-stages N9 Lock Screen across Home & third-party apps"
                 } else {
-                    "Requires Optional Global Status Bar service enabled"
+                    "Active when locking from MeeGo Home (Banking-Safe Zero-A11y)"
                 },
                 badge = if (lockScreenOnWakeEnabled) "ON" else "OFF",
                 active = lockScreenOnWakeEnabled,

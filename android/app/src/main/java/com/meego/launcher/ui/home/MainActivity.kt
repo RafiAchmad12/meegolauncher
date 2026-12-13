@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.Process
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.View
 import androidx.activity.ComponentActivity
@@ -43,6 +44,12 @@ class MainActivity : ComponentActivity() {
     companion object {
         private val _isForeground = MutableStateFlow(false)
         val isForeground: StateFlow<Boolean> = _isForeground.asStateFlow()
+
+        @Volatile
+        private var lastPausedElapsedMs: Long = 0L
+
+        fun wasRecentlyForeground(windowMs: Long = 2500L): Boolean =
+            _isForeground.value || (lastPausedElapsedMs > 0L && (SystemClock.elapsedRealtime() - lastPausedElapsedMs) <= windowMs)
     }
 
     private lateinit var appRepository: AppRepository
@@ -123,6 +130,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        lastPausedElapsedMs = SystemClock.elapsedRealtime()
         _isForeground.value = false
         super.onPause()
     }
