@@ -54,6 +54,44 @@ class IconPackEngine(private val context: Context) {
 
     private val clipPath = SquirclePath.buildAndroidPath(ICON_SIZE_PX.toFloat(), inset = 1f)
     private val specularPath = SquirclePath.buildAndroidPath(ICON_SIZE_PX.toFloat(), inset = 1.5f)
+    private val platePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(
+            0f,
+            0f,
+            0f,
+            ICON_SIZE_PX.toFloat(),
+            0xFF262A30.toInt(),
+            0xFF121417.toInt(),
+            Shader.TileMode.CLAMP,
+        )
+    }
+    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        shader = LinearGradient(
+            0f,
+            0f,
+            0f,
+            ICON_SIZE_PX * 0.45f,
+            0x2EFFFFFF,
+            0x00FFFFFF,
+            Shader.TileMode.CLAMP,
+        )
+    }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        alpha = 0x59
+        maskFilter = BlurMaskFilter(3.0f, BlurMaskFilter.Blur.NORMAL)
+        colorFilter = ColorMatrixColorFilter(
+            ColorMatrix(
+                floatArrayOf(
+                    0f, 0f, 0f, 0f, 0f,
+                    0f, 0f, 0f, 0f, 0f,
+                    0f, 0f, 0f, 0f, 0f,
+                    0f, 0f, 0f, 1f, 0f,
+                ),
+            ),
+        )
+    }
 
     fun getCachedFromMemory(cacheKey: String): ImageBitmap? = memoryCache.get(cacheKey)
 
@@ -177,35 +215,11 @@ class IconPackEngine(private val context: Context) {
         canvas.restoreToCount(saveCount)
 
         // 1px inner top-edge specular rim (#FFFFFF at 18% alpha -> 0% alpha)
-        val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 2f
-            shader = LinearGradient(
-                0f,
-                0f,
-                0f,
-                ICON_SIZE_PX * 0.45f,
-                0x2EFFFFFF,
-                0x00FFFFFF,
-                Shader.TileMode.CLAMP,
-            )
-        }
         canvas.drawPath(specularPath, highlightPaint)
         return output
     }
 
     private fun drawHarmattanDarkPlate(canvas: Canvas) {
-        val platePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f,
-                0f,
-                0f,
-                ICON_SIZE_PX.toFloat(),
-                0xFF262A30.toInt(),
-                0xFF121417.toInt(),
-                Shader.TileMode.CLAMP,
-            )
-        }
         canvas.drawRect(0f, 0f, ICON_SIZE_PX.toFloat(), ICON_SIZE_PX.toFloat(), platePaint)
     }
 
@@ -224,20 +238,6 @@ class IconPackEngine(private val context: Context) {
         drawable.setBounds(0, 0, w, h)
         drawable.draw(fgCanvas)
 
-        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            alpha = 0x59
-            maskFilter = BlurMaskFilter(3.0f, BlurMaskFilter.Blur.NORMAL)
-            colorFilter = ColorMatrixColorFilter(
-                ColorMatrix(
-                    floatArrayOf(
-                        0f, 0f, 0f, 0f, 0f,
-                        0f, 0f, 0f, 0f, 0f,
-                        0f, 0f, 0f, 0f, 0f,
-                        0f, 0f, 0f, 1f, 0f,
-                    ),
-                ),
-            )
-        }
         canvas.drawBitmap(fgBitmap, left.toFloat(), top + 3.0f, shadowPaint)
         canvas.drawBitmap(fgBitmap, left.toFloat(), top.toFloat(), null)
         fgBitmap.recycle()

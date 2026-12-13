@@ -32,21 +32,12 @@ object MeeGoColors {
     val InkSecondary = Color(0xFF999999)
     val StatusIdleGrey = Color(0xFF8C8C8C)
     val InkMuted = Color(0xFF595959)
-
-    val BackgroundPrimary = CanvasPureBlack
-    val SurfaceCard = CardDarkSurface
-    val BorderCard = DividerHairline
-    val AccentBlue = NokiaMeeGoBlue
-    val TextPrimary = InkPrimary
-    val TextSecondary = InkSecondary
-    val DangerRed = AlertCrimson
 }
 
 object MeeGoMotion {
     // Decoded from libmeegotouchcore.so (overshotbezier & decelerate)
     val MeeGoOvershootEasing = CubicBezierEasing(0.18f, 0.89f, 0.32f, 1.03f)
     val MeeGoDecelerateEasing = CubicBezierEasing(0.20f, 0.00f, 0.00f, 1.00f)
-    val HarmattanEasing = MeeGoDecelerateEasing
 
     fun <T> harmattanSpring() = spring<T>(
         dampingRatio = 0.92f,
@@ -80,8 +71,6 @@ object MeeGoTypography {
         letterSpacing = (-0.015).sp,
         color = MeeGoColors.InkPrimary,
     )
-
-    val ViewHeaderTitle = SectionHeader
 
     val NotificationTitle = TextStyle(
         fontFamily = UbuntuHarmattan,

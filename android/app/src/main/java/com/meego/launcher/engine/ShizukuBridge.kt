@@ -81,16 +81,21 @@ object ShizukuBridge {
         }
     }
 
-    fun execShell(vararg command: String): Boolean {
-        if (!isAuthorized()) return false
-        return runCatching {
-            val method = Shizuku::class.java.getDeclaredMethod(
+    private val newProcessMethod by lazy {
+        runCatching {
+            Shizuku::class.java.getDeclaredMethod(
                 "newProcess",
                 Array<String>::class.java,
                 Array<String>::class.java,
                 String::class.java,
-            )
-            method.isAccessible = true
+            ).apply { isAccessible = true }
+        }.getOrNull()
+    }
+
+    fun execShell(vararg command: String): Boolean {
+        if (!isAuthorized()) return false
+        val method = newProcessMethod ?: return false
+        return runCatching {
             val process = method.invoke(null, command, null, null) as? Process ?: return false
             val exitCode = process.waitFor()
             process.destroy()
