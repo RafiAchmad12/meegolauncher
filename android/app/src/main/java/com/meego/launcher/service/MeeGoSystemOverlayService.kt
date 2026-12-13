@@ -57,10 +57,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Module D: Global #000000 Status Bar Strip & Pull-Down Status Menu over third-party apps,
@@ -70,10 +72,10 @@ import java.util.Locale
 class MeeGoSystemOverlayService : AccessibilityService() {
 
     companion object {
-        private const val SNAPSHOT_WIDTH = 360
-        private const val SNAPSHOT_HEIGHT = 640
-        private const val CAPTURE_DELAY_MS = 1500L
-        private const val MIN_RATE_LIMIT_MS = 1200L
+        private const val SNAPSHOT_TARGET_WIDTH = 360
+        private const val INITIAL_CAPTURE_DELAY_MS = 650L
+        private const val REFRESH_CAPTURE_INTERVAL_MS = 3200L
+        private const val MIN_RATE_LIMIT_MS = 1100L
 
         private val _overlayHeightPx = MutableStateFlow(0)
         val overlayHeightPx: StateFlow<Int> = _overlayHeightPx.asStateFlow()
@@ -94,11 +96,13 @@ class MeeGoSystemOverlayService : AccessibilityService() {
     private var statusBarHeightPx: Int = 64
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var pendingCaptureJob: Job? = null
+    private var captureLoopJob: Job? = null
     @Volatile
     private var currentForegroundPackage: String? = null
     @Volatile
     private var lastCaptureAtMs: Long = 0L
+    @Volatile
+    private var thirdPartyMenuOpen: Boolean = false
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -160,6 +164,7 @@ class MeeGoSystemOverlayService : AccessibilityService() {
                         statusBarHeightPx = statusBarHeightPx,
                         systemController = systemController,
                         onWindowModeChange = { launcherForeground, expanded ->
+                            thirdPartyMenuOpen = expanded
                             updateOverlayBounds(launcherForeground, expanded)
                         },
                     )
@@ -174,20 +179,33 @@ class MeeGoSystemOverlayService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
-        if (pkg.isBlank() || pkg == packageName || pkg == "com.android.systemui") return
+        if (isIgnoredPackage(pkg)) return
 
         val isNewForeground = currentForegroundPackage != pkg
         currentForegroundPackage = pkg
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && isNewForeground) {
-            pendingCaptureJob?.cancel()
-            pendingCaptureJob = serviceScope.launch {
-                delay(CAPTURE_DELAY_MS)
-                if (currentForegroundPackage == pkg && !MainActivity.isForeground.value) {
-                    captureSnapshotForPackage(pkg)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && (isNewForeground || captureLoopJob?.isActive != true)) {
+            captureLoopJob?.cancel()
+            captureLoopJob = serviceScope.launch {
+                delay(INITIAL_CAPTURE_DELAY_MS)
+                while (isActive && currentForegroundPackage == pkg && !MainActivity.isForeground.value) {
+                    if (!thirdPartyMenuOpen) {
+                        captureSnapshotForPackage(pkg)
+                    }
+                    delay(REFRESH_CAPTURE_INTERVAL_MS)
                 }
             }
         }
+    }
+
+    private fun isIgnoredPackage(pkg: String): Boolean {
+        if (pkg.isBlank() || pkg == packageName || pkg == "com.android.systemui") return true
+        val lower = pkg.lowercase()
+        return lower.contains("inputmethod") ||
+            lower.contains("honeyboard") ||
+            lower.contains("gboard") ||
+            lower.contains("swiftkey") ||
+            lower == "com.samsung.android.app.smartcapture"
     }
 
     fun captureForegroundAndGoHome() {
@@ -234,10 +252,13 @@ class MeeGoSystemOverlayService : AccessibilityService() {
                                 if (hwBitmap != null) {
                                     swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
                                     if (swBitmap != null) {
+                                        // Preserve true device resolution aspect ratio (e.g. 720x1600 -> 360x800)
+                                        val targetH = ((SNAPSHOT_TARGET_WIDTH.toFloat() * swBitmap.height.toFloat()) /
+                                            swBitmap.width.toFloat()).roundToInt().coerceAtLeast(360)
                                         scaled = Bitmap.createScaledBitmap(
                                             swBitmap,
-                                            SNAPSHOT_WIDTH,
-                                            SNAPSHOT_HEIGHT,
+                                            SNAPSHOT_TARGET_WIDTH,
+                                            targetH,
                                             true,
                                         )
                                         TaskSnapshotCache.put(targetPkg, scaled.asImageBitmap())
@@ -289,7 +310,7 @@ class MeeGoSystemOverlayService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
-        pendingCaptureJob?.cancel()
+        captureLoopJob?.cancel()
         serviceScope.cancel()
         if (instance === this) instance = null
         runCatching { unregisterReceiver(screenReceiver) }

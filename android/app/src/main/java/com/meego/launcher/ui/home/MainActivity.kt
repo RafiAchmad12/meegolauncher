@@ -4,6 +4,7 @@ import android.app.AppOpsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.Process
 import android.provider.Settings
@@ -14,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -52,6 +54,7 @@ class MainActivity : ComponentActivity() {
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         hideSystemBars()
+        applyCarouselGestureExclusion()
 
         appRepository = AppRepository(applicationContext, lifecycleScope)
         iconEngine = IconPackEngine(applicationContext)
@@ -128,6 +131,31 @@ class MainActivity : ComponentActivity() {
         controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.isAppearanceLightStatusBars = false
         controller.isAppearanceLightNavigationBars = false
+    }
+
+    /**
+     * Exclude a 200dp vertical band on left and right edges so Android's back-swipe
+     * never intercepts horizontal 3-pane carousel swipes (Section 8.3).
+     */
+    private fun applyCarouselGestureExclusion() {
+        val decor = window.decorView
+        decor.post {
+            val w = decor.width
+            val h = decor.height
+            if (w <= 0 || h <= 0) return@post
+            val density = resources.displayMetrics.density
+            val edgeWidth = (36 * density).toInt()
+            val bandHeight = (200 * density).toInt().coerceAtMost(h)
+            val top = ((h - bandHeight) / 2).coerceAtLeast(0)
+            val bottom = (top + bandHeight).coerceAtMost(h)
+            ViewCompat.setSystemGestureExclusionRects(
+                decor,
+                listOf(
+                    Rect(0, top, edgeWidth, bottom),
+                    Rect(w - edgeWidth, top, w, bottom),
+                ),
+            )
+        }
     }
 
     private fun refreshSystemIntegrationFlags() {

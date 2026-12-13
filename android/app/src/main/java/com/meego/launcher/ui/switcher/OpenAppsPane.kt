@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -43,6 +44,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,11 +98,26 @@ fun OpenAppsPane(
     val context = LocalContext.current
     val view = LocalView.current
     var columns by remember { mutableIntStateOf(2) }
+    var closingAllCascade by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
     val gridScrollable by remember {
         derivedStateOf { gridState.canScrollForward || gridState.canScrollBackward }
     }
     val snapshotRevision by TaskSnapshotCache.revision.collectAsState()
+
+    val trueScreenAspectRatio = remember(context) {
+        val dm = context.resources.displayMetrics
+        (dm.widthPixels.toFloat() / dm.heightPixels.toFloat().coerceAtLeast(1f))
+            .coerceIn(0.40f, 0.75f)
+    }
+
+    LaunchedEffect(closingAllCascade) {
+        if (closingAllCascade) {
+            delay((tasks.size * 20L) + 240L)
+            onClearAll()
+            closingAllCascade = false
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -207,6 +224,9 @@ fun OpenAppsPane(
 
                         OpenAppPreviewCard(
                             task = task,
+                            cardIndex = idx,
+                            closingAllCascade = closingAllCascade,
+                            screenAspectRatio = trueScreenAspectRatio,
                             isMostRecent = idx == 0,
                             compact = columns == 3,
                             gridScrollable = gridScrollable,
@@ -233,8 +253,10 @@ fun OpenAppsPane(
                             .background(MeeGoColors.CardElevated)
                             .border(1.dp, MeeGoColors.DividerHairline, RoundedCornerShape(99.dp))
                             .clickable {
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                onClearAll()
+                                if (!closingAllCascade) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    closingAllCascade = true
+                                }
                             }
                             .padding(horizontal = 24.dp, vertical = 8.dp),
                     ) {
@@ -249,6 +271,9 @@ fun OpenAppsPane(
 @Composable
 private fun OpenAppPreviewCard(
     task: OpenAppTask,
+    cardIndex: Int,
+    closingAllCascade: Boolean,
+    screenAspectRatio: Float,
     isMostRecent: Boolean,
     compact: Boolean,
     gridScrollable: Boolean,
@@ -264,10 +289,28 @@ private fun OpenAppPreviewCard(
     val view = LocalView.current
     val density = LocalDensity.current
     val flickThresholdPxPerSec = remember(density) { with(density) { -1000.dp.toPx() } }
+    val cascadeOffsetPx = remember(density) { with(density) { -80.dp.toPx() } }
 
     val dragY = remember(task.id) { Animatable(0f) }
+    val cascadeAlpha = remember(task.id) { Animatable(1f) }
     var armedForFlick by remember(task.id) { mutableStateOf(false) }
     val velocityTracker = remember { VelocityTracker() }
+
+    LaunchedEffect(closingAllCascade) {
+        if (closingAllCascade) {
+            delay(cardIndex * 20L)
+            launch {
+                dragY.animateTo(
+                    cascadeOffsetPx,
+                    tween(220, easing = MeeGoMotion.MeeGoDecelerateEasing),
+                )
+            }
+            cascadeAlpha.animateTo(
+                0f,
+                tween(220, easing = MeeGoMotion.MeeGoDecelerateEasing),
+            )
+        }
+    }
 
     val matchingApp = remember(task.packageName) {
         appRepository.apps.value.firstOrNull { it.packageName == task.packageName }
@@ -291,7 +334,7 @@ private fun OpenAppPreviewCard(
             val s = armedScale * dragScale
             scaleX = s
             scaleY = s
-            alpha = (1f + dragY.value / 340f).coerceIn(0.1f, 1f)
+            alpha = ((1f + dragY.value / 340f).coerceIn(0.1f, 1f)) * cascadeAlpha.value
         }
         // When grid has many apps (scrollable), hold-to-flick avoids hijacking grid scroll!
         .pointerInput(task.id) {
@@ -371,7 +414,7 @@ private fun OpenAppPreviewCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(3f / 4f)
+                .aspectRatio(screenAspectRatio)
                 .clip(cardShape)
                 .background(Brush.verticalGradient(listOf(tintTop, tintBottom)))
                 .border(
@@ -382,11 +425,11 @@ private fun OpenAppPreviewCard(
                 .clickable(onClick = onFocus),
         ) {
             if (snapshot != null) {
-                // Live Android 11+ AccessibilityService Screenshot Preview
+                // Live Android 11+ AccessibilityService Screenshot Preview (1:1 true screen aspect)
                 Image(
                     bitmap = snapshot,
                     contentDescription = task.appName,
-                    contentScale = ContentScale.Crop,
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize(),
                 )
                 // Top dark vertical scrim for app title & X legibility

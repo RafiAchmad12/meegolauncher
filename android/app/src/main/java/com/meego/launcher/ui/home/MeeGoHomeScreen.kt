@@ -127,6 +127,12 @@ fun MeeGoHomeScreen(
     val notifications by MeeGoNotificationListener.notifications.collectAsState()
     val mediaState by MeeGoNotificationListener.mediaState.collectAsState()
     val overlayHeightPx by MeeGoSystemOverlayService.overlayHeightPx.collectAsState()
+    val unreadCounts = remember(notifications) {
+        notifications
+            .filter { !it.isOngoing && it.isUnread }
+            .groupingBy { it.packageName }
+            .eachCount()
+    }
 
     val cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val overlayTopDp = with(density) { overlayHeightPx.toDp() }
@@ -178,6 +184,7 @@ fun MeeGoHomeScreen(
 
                     1 -> ApplicationsPane(
                         apps = apps,
+                        unreadCounts = unreadCounts,
                         appRepository = appRepository,
                         iconEngine = iconEngine,
                         onLaunchApp = { app -> appRepository.launchApp(app) },

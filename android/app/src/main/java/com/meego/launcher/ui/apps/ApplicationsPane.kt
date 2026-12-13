@@ -80,6 +80,7 @@ import com.meego.launcher.ui.theme.MeeGoTypography
 @Composable
 fun ApplicationsPane(
     apps: List<MeeGoAppItem>,
+    unreadCounts: Map<String, Int>,
     appRepository: AppRepository,
     iconEngine: IconPackEngine,
     onLaunchApp: (MeeGoAppItem) -> Unit,
@@ -324,7 +325,23 @@ fun ApplicationsPane(
                             iconEngine = iconEngine,
                             size = 64.dp,
                         )
-                        if (app.pinned && !rearrangeMode) {
+                        val unreadCount = unreadCounts[app.packageName] ?: 0
+                        if (unreadCount > 0 && !rearrangeMode) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(MeeGoColors.NokiaMeeGoBlue)
+                                    .border(1.dp, MeeGoColors.CanvasPureBlack, RoundedCornerShape(99.dp))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                BasicText(
+                                    text = if (unreadCount > 99) "99+" else unreadCount.toString(),
+                                    style = MeeGoTypography.BadgeDigit,
+                                )
+                            }
+                        } else if (app.pinned && !rearrangeMode) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
