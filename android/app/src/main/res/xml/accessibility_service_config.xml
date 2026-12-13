@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Omitting android:accessibilityEventTypes defaults eventTypes to 0 (0% idle CPU). -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:canRetrieveWindowContent="false"
+    android:description="@string/overlay_service_desc"
+    android:notificationTimeout="100" />

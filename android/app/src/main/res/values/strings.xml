@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">MeeGo Launcher</string>
+    <string name="notif_listener_label">MeeGo Events &amp; Media Feed</string>
+    <string name="overlay_service_label">MeeGo Status Bar &amp; Curtain</string>
+    <string name="overlay_service_desc">Renders the Nokia N9 AMOLED status bar and pull-down quick-settings curtain with 0% idle CPU.</string>
+</resources>
