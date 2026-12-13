@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -27,13 +28,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import com.meego.launcher.ui.lock.MeeGoLockActivity
 import com.meego.launcher.ui.theme.MeeGoColors
 import com.meego.launcher.ui.theme.MeeGoTypography
 
+/**
+ * In-tree Box overlay (never spawns a Dialog window, preventing One UI status bar leaks).
+ */
 @Composable
-fun HarmattanSettingsDialog(
+fun HarmattanSettingsOverlay(
     notificationAccessEnabled: Boolean,
     accessibilityOverlayEnabled: Boolean,
     usageAccessGranted: Boolean,
@@ -41,16 +44,25 @@ fun HarmattanSettingsDialog(
     lockScreenOnWakeEnabled: Boolean,
     onToggleLockScreenOnWake: (Boolean) -> Unit,
     onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
 
-    Dialog(onDismissRequest = onDismiss) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color(0xCC000000))
+            .clickable(onClick = onDismiss)
+            .padding(horizontal = 18.dp, vertical = 48.dp),
+        contentAlignment = Alignment.Center,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(MeeGoColors.SurfaceCard)
-                .border(1.dp, MeeGoColors.BorderCard, RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(16.dp))
+                .background(MeeGoColors.CardDarkSurface)
+                .border(1.dp, MeeGoColors.DividerHairline, RoundedCornerShape(16.dp))
+                .clickable(enabled = false) {}
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -60,10 +72,10 @@ fun HarmattanSettingsDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BasicText("Harmattan Settings", style = MeeGoTypography.PaneTitle)
+                BasicText("Harmattan Settings", style = MeeGoTypography.SectionHeader)
                 BasicText(
                     text = "Done",
-                    style = MeeGoTypography.AppLabel.copy(color = MeeGoColors.AccentBlue, fontSize = 13.sp),
+                    style = MeeGoTypography.NotificationTitle.copy(color = MeeGoColors.NokiaMeeGoBlue),
                     modifier = Modifier
                         .clickable(onClick = onDismiss)
                         .padding(4.dp),
@@ -132,7 +144,7 @@ fun HarmattanSettingsDialog(
 
             SettingActionRow(
                 title = "Status Bar & Curtain Overlay",
-                subtitle = "0% idle CPU accessibility overlay",
+                subtitle = "0% idle CPU overlay for other apps",
                 badge = if (accessibilityOverlayEnabled) "Active" else "Enable",
                 active = accessibilityOverlayEnabled,
                 onClick = {
@@ -160,7 +172,7 @@ fun HarmattanSettingsDialog(
 
             SettingActionRow(
                 title = "Brightness Control",
-                subtitle = "Allows curtain slider to adjust screen brightness",
+                subtitle = "Allows Status Menu slider to adjust brightness",
                 badge = if (writeSettingsGranted) "Active" else "Allow",
                 active = writeSettingsGranted,
                 onClick = {
@@ -187,31 +199,6 @@ fun HarmattanSettingsDialog(
                     )
                 },
             )
-
-            Spacer(modifier = Modifier.height(2.dp))
-            BasicText("One UI 8.5 Polish Checklist", style = MeeGoTypography.SectionLabel)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF0A0A0A))
-                    .border(1.dp, MeeGoColors.BorderCard, RoundedCornerShape(12.dp))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                BasicText(
-                    "1. Navigation bar → Swipe gestures → Gesture hint = OFF",
-                    style = MeeGoTypography.CardBody,
-                )
-                BasicText(
-                    "2. Good Lock / Fine Lock → QuickStar → Hide Clock, Battery & Network icons",
-                    style = MeeGoTypography.CardBody,
-                )
-                BasicText(
-                    "3. Optional: One Hand Operation+ → Side swipe = Home for N9 edge escape",
-                    style = MeeGoTypography.CardBody,
-                )
-            }
         }
     }
 }
@@ -228,22 +215,22 @@ private fun SettingActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(MeeGoColors.SurfaceCardElevated)
-            .border(1.dp, MeeGoColors.BorderCard, RoundedCornerShape(12.dp))
+            .background(MeeGoColors.CardElevated)
+            .border(1.dp, MeeGoColors.DividerHairline, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            BasicText(title, style = MeeGoTypography.CardTitle.copy(fontSize = 13.sp))
+            BasicText(title, style = MeeGoTypography.NotificationTitle)
             BasicText(subtitle, style = MeeGoTypography.CardBody.copy(fontSize = 11.sp))
         }
         Box(
             modifier = Modifier
                 .padding(start = 8.dp)
                 .clip(RoundedCornerShape(99.dp))
-                .background(if (active) MeeGoColors.AccentBlue else Color(0xFF242424))
+                .background(if (active) MeeGoColors.NokiaMeeGoBlue else Color(0xFF262626))
                 .padding(horizontal = 10.dp, vertical = 4.dp),
         ) {
             BasicText(badge, style = MeeGoTypography.AppLabel.copy(fontSize = 11.sp))

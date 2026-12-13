@@ -19,16 +19,26 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.meego.launcher.data.AppRepository
+import com.meego.launcher.data.SystemController
 import com.meego.launcher.engine.IconPackEngine
 import com.meego.launcher.service.MeeGoNotificationListener
 import com.meego.launcher.service.MeeGoSystemOverlayService
 import com.meego.launcher.ui.settings.MeeGoPreferences
 import com.meego.launcher.ui.theme.MeeGoTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        private val _isForeground = MutableStateFlow(false)
+        val isForeground: StateFlow<Boolean> = _isForeground.asStateFlow()
+    }
+
     private lateinit var appRepository: AppRepository
     private lateinit var iconEngine: IconPackEngine
+    private lateinit var systemController: SystemController
 
     private var requestedPane by mutableIntStateOf(1)
     private var notificationAccessEnabled by mutableStateOf(false)
@@ -41,10 +51,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        configureSystemBars()
+        hideSystemBars()
 
         appRepository = AppRepository(applicationContext, lifecycleScope)
         iconEngine = IconPackEngine(applicationContext)
+        systemController = SystemController(applicationContext)
         requestedPane = intent?.getIntExtra("open_pane", 1) ?: 1
 
         onBackPressedDispatcher.addCallback(
@@ -62,6 +73,7 @@ class MainActivity : ComponentActivity() {
                     initialPane = requestedPane,
                     appRepository = appRepository,
                     iconEngine = iconEngine,
+                    systemController = systemController,
                     notificationAccessEnabled = notificationAccessEnabled,
                     accessibilityOverlayEnabled = accessibilityOverlayEnabled,
                     usageAccessGranted = usageAccessGranted,
@@ -84,9 +96,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        configureSystemBars()
+        _isForeground.value = true
+        hideSystemBars()
         refreshSystemIntegrationFlags()
         appRepository.refreshOpenTasks()
+    }
+
+    override fun onPause() {
+        _isForeground.value = false
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
     }
 
     override fun onDestroy() {
@@ -95,16 +118,14 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Keep the top status bar inset intact (never collapse to 0dp!) so content never hides
-     * under MeeGoSystemOverlayService and One UI doesn't bounce transient bars on swipe.
-     * Hide only the bottom navigation bar.
+     * Keep One UI system bars hidden across all launcher states; MainActivity draws its own
+     * pinned MeeGo Status Bar and in-tree Status Menu inside the single Activity window.
      */
-    private fun configureSystemBars() {
+    private fun hideSystemBars() {
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.show(WindowInsetsCompat.Type.statusBars())
-        controller.hide(WindowInsetsCompat.Type.navigationBars())
+        controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.isAppearanceLightStatusBars = false
         controller.isAppearanceLightNavigationBars = false
     }

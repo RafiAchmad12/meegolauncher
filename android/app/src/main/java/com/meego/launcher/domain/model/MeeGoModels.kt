@@ -28,6 +28,7 @@ data class MeeGoNotificationItem(
     val postTimeMillis: Long,
     val timeLabel: String,
     val isUnread: Boolean = true,
+    val isOngoing: Boolean = false,
     val canReply: Boolean = false,
     val contentIntent: PendingIntent? = null,
     val appIconBitmap: Bitmap? = null,
@@ -60,15 +61,17 @@ data class OpenAppTask(
 )
 
 enum class RingerModeState {
-    RING,
+    GENERAL,
     SILENT,
+    BEEP,
 }
 
 @Immutable
 data class QuickSettingsState(
-    val ringer: RingerModeState = RingerModeState.RING,
+    val ringer: RingerModeState = RingerModeState.GENERAL,
     val wifiEnabled: Boolean = false,
+    val wifiSsid: String? = null,
+    val mobileDataActive: Boolean = false,
     val bluetoothEnabled: Boolean = false,
-    val flashlightEnabled: Boolean = false,
     val brightnessPercent: Int = 80,
 )

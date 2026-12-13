@@ -4,8 +4,6 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -18,7 +16,6 @@ import com.meego.launcher.domain.model.RingerModeState
 class SystemController(private val context: Context) {
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val bluetoothManager =
@@ -26,30 +23,30 @@ class SystemController(private val context: Context) {
     private val wifiManager =
         context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
 
-    private var torchEnabled = false
-
     fun readCurrentState(): QuickSettingsState {
-        val ringer = if (audioManager.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
-            RingerModeState.RING
-        } else {
-            RingerModeState.SILENT
+        val ringer = when (audioManager.ringerMode) {
+            AudioManager.RINGER_MODE_NORMAL -> RingerModeState.GENERAL
+            AudioManager.RINGER_MODE_SILENT -> RingerModeState.SILENT
+            else -> RingerModeState.BEEP
         }
 
         val activeNet = connectivityManager.activeNetwork
         val caps = connectivityManager.getNetworkCapabilities(activeNet)
         val wifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val mobile = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
         val bt = runCatching { bluetoothManager?.adapter?.isEnabled == true }.getOrDefault(false)
 
         val sysBrightness = runCatching {
             Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
         }.getOrDefault(180)
-        val brightnessPct = ((sysBrightness / 255f) * 100f).toInt().coerceIn(10, 100)
+        val brightnessPct = ((sysBrightness / 255f) * 100f).toInt().coerceIn(5, 100)
 
         return QuickSettingsState(
             ringer = ringer,
             wifiEnabled = wifi,
+            wifiSsid = if (wifi) readWifiSsid() else null,
+            mobileDataActive = mobile,
             bluetoothEnabled = bt,
-            flashlightEnabled = torchEnabled,
             brightnessPercent = brightnessPct,
         )
     }
@@ -67,18 +64,11 @@ class SystemController(private val context: Context) {
 
     fun readBatteryPercent(): Int = readBatteryStatus().first
 
-    fun isCellularConnected(): Boolean {
-        val activeNet = connectivityManager.activeNetwork
-        val caps = connectivityManager.getNetworkCapabilities(activeNet)
-        return caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
-    }
-
-    fun readWifiLabel(): String {
+    private fun readWifiSsid(): String? {
         @Suppress("DEPRECATION")
-        val ssid = runCatching { wifiManager?.connectionInfo?.ssid }.getOrNull()
+        return runCatching { wifiManager?.connectionInfo?.ssid }.getOrNull()
             ?.removeSurrounding("\"")
             ?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
-        return ssid ?: "Wi-Fi"
     }
 
     fun readMediaVolumePercent(): Int {
@@ -93,33 +83,27 @@ class SystemController(private val context: Context) {
         runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0) }
     }
 
-    fun toggleRinger(): RingerModeState {
-        val next = if (audioManager.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
-            runCatching { audioManager.ringerMode = AudioManager.RINGER_MODE_VIBRATE }
-            RingerModeState.SILENT
-        } else {
-            runCatching { audioManager.ringerMode = AudioManager.RINGER_MODE_NORMAL }
-            RingerModeState.RING
+    fun setRingerMode(target: RingerModeState): RingerModeState {
+        val androidMode = when (target) {
+            RingerModeState.GENERAL -> AudioManager.RINGER_MODE_NORMAL
+            RingerModeState.SILENT -> AudioManager.RINGER_MODE_SILENT
+            RingerModeState.BEEP -> AudioManager.RINGER_MODE_VIBRATE
         }
-        return next
-    }
-
-    fun toggleTorch(): Boolean {
-        val backFlashId = runCatching {
-            cameraManager.cameraIdList.firstOrNull { id ->
-                cameraManager.getCameraCharacteristics(id)
-                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-            }
-        }.getOrNull() ?: return false
-
-        val next = !torchEnabled
         val ok = runCatching {
-            cameraManager.setTorchMode(backFlashId, next)
+            audioManager.ringerMode = androidMode
             true
         }.getOrDefault(false)
 
-        if (ok) torchEnabled = next
-        return torchEnabled
+        if (!ok && target == RingerModeState.SILENT) {
+            // Fallback to vibrate if Android DND policy blocks RINGER_MODE_SILENT
+            runCatching { audioManager.ringerMode = AudioManager.RINGER_MODE_VIBRATE }
+        }
+
+        return when (audioManager.ringerMode) {
+            AudioManager.RINGER_MODE_NORMAL -> RingerModeState.GENERAL
+            AudioManager.RINGER_MODE_SILENT -> RingerModeState.SILENT
+            else -> RingerModeState.BEEP
+        }
     }
 
     fun setBrightnessPercent(percent: Int) {
