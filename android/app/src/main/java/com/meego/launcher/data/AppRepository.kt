@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherActivityInfo
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
@@ -61,6 +62,13 @@ class AppRepository(
     fun reloadApps() {
         scope.launch(Dispatchers.IO) {
             val pinnedIds = prefs.getStringSet("pinned_apps", emptySet()).orEmpty()
+            val savedOrder = prefs.getString("custom_app_order", "")
+                ?.split("|")
+                ?.filter { it.isNotBlank() }
+                .orEmpty()
+                .withIndex()
+                .associate { it.value to it.index }
+
             val user = Process.myUserHandle()
             val activities = launcherApps.getActivityList(null, user)
 
@@ -69,9 +77,11 @@ class AppRepository(
                 .map { info ->
                     val id = "${info.componentName.packageName}/${info.componentName.className}"
                     activityInfoMap[id] = info
-                    val versionCode = runCatching {
-                        packageManager.getPackageInfo(info.componentName.packageName, 0).longVersionCode
-                    }.getOrDefault(1L)
+                    val pkgInfo = runCatching {
+                        packageManager.getPackageInfo(info.componentName.packageName, 0)
+                    }.getOrNull()
+                    val versionCode = pkgInfo?.longVersionCode ?: 1L
+                    val isSystem = ((pkgInfo?.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
 
                     MeeGoAppItem(
                         id = id,
@@ -81,16 +91,29 @@ class AppRepository(
                         userHandle = user,
                         versionCode = versionCode,
                         pinned = pinnedIds.contains(id),
+                        isSystemApp = isSystem,
                     )
                 }
                 .sortedWith(
                     compareByDescending<MeeGoAppItem> { it.pinned }
+                        .thenBy { savedOrder[it.id] ?: Int.MAX_VALUE }
                         .thenBy { it.label.lowercase() },
                 )
 
             _apps.value = items
             refreshOpenTasksInternal(items)
         }
+    }
+
+    fun swapAppsOrder(fromId: String, toId: String) {
+        val list = _apps.value.toMutableList()
+        val fromIdx = list.indexOfFirst { it.id == fromId }
+        val toIdx = list.indexOfFirst { it.id == toId }
+        if (fromIdx == -1 || toIdx == -1 || fromIdx == toIdx) return
+        val moved = list.removeAt(fromIdx)
+        list.add(toIdx, moved)
+        _apps.value = list
+        prefs.edit().putString("custom_app_order", list.joinToString("|") { it.id }).apply()
     }
 
     fun refreshOpenTasks() {

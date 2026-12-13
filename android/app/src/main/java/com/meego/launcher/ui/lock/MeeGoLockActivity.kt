@@ -5,12 +5,17 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.HapticFeedbackConstants
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -36,18 +42,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -60,21 +71,24 @@ import com.meego.launcher.domain.model.MeeGoAppItem
 import com.meego.launcher.engine.IconPackEngine
 import com.meego.launcher.service.MeeGoNotificationListener
 import com.meego.launcher.ui.components.SquircleAppIcon
+import com.meego.launcher.ui.components.SquircleShape
 import com.meego.launcher.ui.home.MainActivity
 import com.meego.launcher.ui.theme.MeeGoColors
+import com.meego.launcher.ui.theme.MeeGoMotion
 import com.meego.launcher.ui.theme.MeeGoTheme
 import com.meego.launcher.ui.theme.MeeGoTypography
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.hypot
 
 /**
- * Nokia N9 MeeGo 1.2 Harmattan Glance & Swipe Lock Screen.
- * - Double-tap anywhere to switch between dimmed Glance and Active Lock Screen.
- * - Swipe from any edge to unlock.
- * - Tap notifications or bottom 4 quick-launch squircles to jump straight into apps.
+ * Nokia N9 MeeGo 1.2 Harmattan Glance & Swipe Lock Screen (Section 5.5).
+ * - Standby Glance mode shifts clock/indicators every minute to prevent AMOLED burn-in.
+ * - Double-tap switches between Standby Glance and Active Lock Screen.
+ * - Swipe > 120.dp anywhere on screen with FastOutSlowInEasing slide to unlock.
  */
 class MeeGoLockActivity : ComponentActivity() {
 
@@ -146,13 +160,8 @@ class MeeGoLockActivity : ComponentActivity() {
             km.requestDismissKeyguard(
                 this,
                 object : KeyguardManager.KeyguardDismissCallback() {
-                    override fun onDismissSucceeded() {
-                        action()
-                    }
-
-                    override fun onDismissCancelled() {
-                        // Keep lock screen visible if user cancelled biometric/PIN
-                    }
+                    override fun onDismissSucceeded() = action()
+                    override fun onDismissCancelled() = Unit
                 },
             )
         } else {
@@ -169,11 +178,17 @@ private fun MeeGoLockScreen(
     onUnlockToHome: (Int) -> Unit,
     onLaunchShortcut: (MeeGoAppItem) -> Unit,
 ) {
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val unlockThresholdPx = remember(density) { with(density) { 120.dp.toPx() } }
+
     var glanceOnly by remember { mutableStateOf(false) }
-    var dragX by remember { mutableFloatStateOf(0f) }
-    var dragY by remember { mutableFloatStateOf(0f) }
+    val dragX = remember { Animatable(0f) }
+    val dragY = remember { Animatable(0f) }
     var now by remember { mutableStateOf(Date()) }
     var batteryPct by remember { mutableIntStateOf(100) }
+    var minuteTick by remember { mutableIntStateOf(0) }
 
     val apps by appRepository.apps.collectAsState()
     val notifications by MeeGoNotificationListener.notifications.collectAsState()
@@ -185,11 +200,15 @@ private fun MeeGoLockScreen(
         while (true) {
             now = Date()
             batteryPct = systemController.readBatteryPercent()
-            delay(15_000L)
+            minuteTick++
+            delay(60_000L)
         }
     }
 
-    // Resolve up to 4 iconic N9 quick-launch apps (Phone, Messages, Browser, Camera)
+    // Subtle burn-in prevention pixel shift every minute in Glance mode
+    val burnInOffsetX = if (glanceOnly) ((minuteTick % 5) - 2) * 3 else 0
+    val burnInOffsetY = if (glanceOnly) (((minuteTick / 5) % 5) - 2) * 3 else 0
+
     val shortcuts = remember(apps) {
         val keywords = listOf(
             listOf("dialer", "phone", "contacts"),
@@ -215,41 +234,72 @@ private fun MeeGoLockScreen(
         picked
     }
 
-    val distance = hypot(dragX.toDouble(), dragY.toDouble()).toFloat()
-    val unlockAlpha = (1f - (distance / 420f)).coerceIn(0.25f, 1f)
+    val distance = hypot(dragX.value.toDouble(), dragY.value.toDouble()).toFloat()
+    val unlockAlpha = (1f - (distance / (unlockThresholdPx * 2.5f))).coerceIn(0.2f, 1f)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MeeGoColors.BackgroundPrimary)
+            .background(MeeGoColors.CanvasPureBlack)
             .graphicsLayer {
-                translationX = dragX
-                translationY = dragY
+                translationX = dragX.value
+                translationY = dragY.value
                 alpha = unlockAlpha
             }
             .pointerInput(Unit) {
                 detectTapGestures(
-                    onDoubleTap = { glanceOnly = !glanceOnly },
+                    onDoubleTap = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        glanceOnly = !glanceOnly
+                    },
                 )
             }
-            .pointerInput(Unit) {
+            .pointerInput(unlockThresholdPx) {
                 detectDragGestures(
                     onDragEnd = {
-                        if (hypot(dragX.toDouble(), dragY.toDouble()) > 170.0) {
-                            onUnlockToHome(1)
-                        } else {
-                            dragX = 0f
-                            dragY = 0f
+                        val dist = hypot(dragX.value.toDouble(), dragY.value.toDouble())
+                        scope.launch {
+                            if (dist > unlockThresholdPx) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                val targetX = if (kotlin.math.abs(dragX.value) > kotlin.math.abs(dragY.value)) {
+                                    if (dragX.value >= 0) 900f else -900f
+                                } else {
+                                    0f
+                                }
+                                val targetY = if (targetX == 0f) {
+                                    if (dragY.value >= 0) 1400f else -1400f
+                                } else {
+                                    0f
+                                }
+                                launch {
+                                    dragX.animateTo(
+                                        targetX,
+                                        tween(200, easing = FastOutSlowInEasing),
+                                    )
+                                }
+                                dragY.animateTo(
+                                    targetY,
+                                    tween(200, easing = FastOutSlowInEasing),
+                                )
+                                onUnlockToHome(1)
+                            } else {
+                                launch { dragX.animateTo(0f, MeeGoMotion.harmattanSpring()) }
+                                dragY.animateTo(0f, MeeGoMotion.harmattanSpring())
+                            }
                         }
                     },
                     onDragCancel = {
-                        dragX = 0f
-                        dragY = 0f
+                        scope.launch {
+                            launch { dragX.animateTo(0f, MeeGoMotion.harmattanSpring()) }
+                            dragY.animateTo(0f, MeeGoMotion.harmattanSpring())
+                        }
                     },
                     onDrag = { change, amount ->
                         change.consume()
-                        dragX += amount.x
-                        dragY += amount.y
+                        scope.launch {
+                            dragX.snapTo(dragX.value + amount.x)
+                            dragY.snapTo(dragY.value + amount.y)
+                        }
                     },
                 )
             }
@@ -257,24 +307,25 @@ private fun MeeGoLockScreen(
             .navigationBarsPadding()
             .padding(horizontal = 24.dp, vertical = 28.dp),
     ) {
-        // Top Clock + Date + Glance Battery
+        // Top Clock + Date + Glance Indicators (with burn-in pixel shift)
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
+                .offset { IntOffset(burnInOffsetX, burnInOffsetY) }
                 .padding(top = 28.dp),
         ) {
             BasicText(
                 text = clockFormat.format(now),
                 style = MeeGoTypography.ClockGlance.copy(
-                    color = if (glanceOnly) Color(0xFFBDBDBD) else MeeGoColors.TextPrimary,
+                    color = if (glanceOnly) Color(0xB3FFFFFF) else MeeGoColors.InkPrimary,
                 ),
             )
             Spacer(modifier = Modifier.height(6.dp))
             BasicText(
                 text = dateFormat.format(now),
-                style = MeeGoTypography.PaneTitle.copy(
+                style = MeeGoTypography.ViewHeaderTitle.copy(
                     fontSize = 18.sp,
-                    color = if (glanceOnly) Color(0xFF757575) else MeeGoColors.TextSecondary,
+                    color = if (glanceOnly) MeeGoColors.InkMuted else MeeGoColors.InkSecondary,
                 ),
             )
             Spacer(modifier = Modifier.height(10.dp))
@@ -287,80 +338,88 @@ private fun MeeGoLockScreen(
                         .size(7.dp)
                         .clip(CircleShape)
                         .background(
-                            if (notifications.isNotEmpty()) MeeGoColors.AccentBlue else Color(0xFF333333),
+                            if (notifications.isNotEmpty()) MeeGoColors.NokiaMeeGoBlue else Color(0xFF333333),
                         ),
                 )
                 BasicText(
-                    text = "Battery $batteryPct% · ${notifications.size} events",
+                    text = "$batteryPct% · ${notifications.size} events",
                     style = MeeGoTypography.CardBody,
                 )
             }
         }
 
-        // Active Lock Screen: Live Notification Pills + 4 Squircle Shortcuts Dock
+        // Active Lock Screen: Up to 3 Compact Notification Rows + 4 Quick-Launch Squircles
         AnimatedVisibility(
             visible = !glanceOnly,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(180)),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 if (notifications.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        notifications.take(2).forEach { notif ->
+                        notifications.take(3).forEach { notif ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(MeeGoColors.SurfaceCard)
-                                    .border(1.dp, MeeGoColors.BorderCard, RoundedCornerShape(14.dp))
+                                    .background(MeeGoColors.CardDarkSurface)
+                                    .border(1.dp, MeeGoColors.DividerHairline, RoundedCornerShape(14.dp))
                                     .clickable { onUnlockToHome(0) }
-                                    .padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                    .padding(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                val iconBmp = notif.avatarBitmap ?: notif.appIconBitmap
+                                if (iconBmp != null) {
+                                    Image(
+                                        bitmap = iconBmp.asImageBitmap(),
+                                        contentDescription = notif.appName,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(SquircleShape),
+                                    )
+                                }
                                 Column(modifier = Modifier.weight(1f)) {
                                     BasicText(
                                         text = notif.title,
-                                        style = MeeGoTypography.CardTitle.copy(fontSize = 13.sp),
+                                        style = MeeGoTypography.NotificationTitle.copy(fontSize = 14.sp),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     BasicText(
                                         text = notif.body,
-                                        style = MeeGoTypography.CardBody,
+                                        style = MeeGoTypography.NotificationBody.copy(fontSize = 12.5.sp),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(8.dp))
                                 BasicText(notif.timeLabel, style = MeeGoTypography.CardBody)
                             }
                         }
                     }
                 }
 
-                // 4 Quick-Launch Shortcuts Dock
                 if (shortcuts.isNotEmpty()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xFF0E0E0E))
-                            .border(1.dp, MeeGoColors.BorderCard, RoundedCornerShape(18.dp))
+                            .background(MeeGoColors.CardDarkSurface)
+                            .border(1.dp, MeeGoColors.DividerHairline, RoundedCornerShape(18.dp))
                             .padding(vertical = 12.dp, horizontal = 10.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         shortcuts.forEach { app ->
                             val info = remember(app.id) { appRepository.getActivityInfo(app.id) }
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                            Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(SquircleShape)
                                     .clickable { onLaunchShortcut(app) }
                                     .padding(4.dp),
                             ) {
@@ -368,7 +427,7 @@ private fun MeeGoLockScreen(
                                     activityInfo = info,
                                     versionCode = app.versionCode,
                                     iconEngine = iconEngine,
-                                    size = 44.dp,
+                                    size = 46.dp,
                                 )
                             }
                         }
@@ -376,8 +435,8 @@ private fun MeeGoLockScreen(
                 }
 
                 BasicText(
-                    text = "Swipe any edge to unlock · Double-tap for Glance",
-                    style = MeeGoTypography.CardBody.copy(color = Color(0xFF555555)),
+                    text = "Swipe anywhere to unlock · Double-tap for Glance",
+                    style = MeeGoTypography.CardBody.copy(color = MeeGoColors.InkMuted),
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                 )
             }
