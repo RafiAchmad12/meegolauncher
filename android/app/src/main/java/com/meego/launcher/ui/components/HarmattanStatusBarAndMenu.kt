@@ -329,7 +329,7 @@ fun HarmattanStatusMenuOverlay(
                         if (accessibilityActive) MeeGoColors.AlertCrimson else MeeGoColors.DividerHairline,
                         RoundedCornerShape(10.dp),
                     )
-                    .clickable(enabled = accessibilityActive) {
+                    .clickable {
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         onBankingSafeClick()
                     }
@@ -351,7 +351,7 @@ fun HarmattanStatusMenuOverlay(
                     )
                     BasicText(
                         text = if (accessibilityActive) {
-                            "Optional Overlay Active"
+                            "Full MeeGo Mode (Overlay + Previews)"
                         } else {
                             "Banking Safe · Zero Accessibility"
                         },
@@ -361,10 +361,10 @@ fun HarmattanStatusMenuOverlay(
                     )
                 }
                 BasicText(
-                    text = if (accessibilityActive) "Disable Now" else "Safe",
+                    text = if (accessibilityActive) "Safe Mode" else "Full Mode",
                     style = MeeGoTypography.AppLabel.copy(
                         fontWeight = FontWeight.Medium,
-                        color = if (accessibilityActive) MeeGoColors.AlertCrimson else MeeGoColors.PresenceAvailableGreen,
+                        color = if (accessibilityActive) MeeGoColors.AlertCrimson else MeeGoColors.NokiaMeeGoBlue,
                     ),
                 )
             }

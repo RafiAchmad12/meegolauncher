@@ -27,6 +27,7 @@ import com.meego.launcher.MeeGoApplication
 import com.meego.launcher.data.AppRepository
 import com.meego.launcher.data.SystemController
 import com.meego.launcher.engine.IconPackEngine
+import com.meego.launcher.engine.IntentLauncher
 import com.meego.launcher.engine.ShizukuBridge
 import com.meego.launcher.service.MeeGoNotificationListener
 import com.meego.launcher.service.MeeGoSystemOverlayService
@@ -103,10 +104,17 @@ class MainActivity : ComponentActivity() {
                         MeeGoPreferences.setLockOnWakeEnabled(this, enabled)
                         lockOnWakeEnabled = enabled
                     },
-                    onDisableAccessibilityNow = {
-                        MeeGoSystemOverlayService.enterBankingSafeMode(this)
-                        accessibilityOverlayEnabled = false
-                        refreshSystemIntegrationFlagsAsync()
+                    onToggleBankingSafeMode = {
+                        if (accessibilityOverlayEnabled || MeeGoSystemOverlayService.isServiceActive.value) {
+                            MeeGoSystemOverlayService.enterBankingSafeMode(this)
+                            accessibilityOverlayEnabled = false
+                            refreshSystemIntegrationFlagsAsync()
+                        } else {
+                            IntentLauncher.startActivitySafely(
+                                this,
+                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                            )
+                        }
                     },
                 )
             }

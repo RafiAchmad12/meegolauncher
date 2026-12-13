@@ -24,6 +24,7 @@ import com.meego.launcher.domain.model.OpenAppTask
 import com.meego.launcher.engine.IconPackEngine
 import com.meego.launcher.engine.IntentLauncher
 import com.meego.launcher.engine.ShizukuBridge
+import com.meego.launcher.engine.TaskSnapshotCache
 import com.meego.launcher.service.MeeGoNotificationListener
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -48,7 +49,7 @@ class AppRepository(
         private const val KEY_CUSTOM_ORDER = "custom_app_order"
         private const val KEY_DISMISSED_TASKS = "dismissed_task_timestamps"
         private const val KEY_LAST_CLEAR_ALL = "last_clear_all_timestamp"
-        private const val USAGE_LOOKBACK_MS = 1000L * 60 * 60 * 2
+        private const val USAGE_LOOKBACK_MS = 1000L * 60 * 60 * 6
         private const val DISMISS_RETENTION_MS = 1000L * 60 * 60 * 24
         private const val DISMISS_GRACE_MS = 1500L
         private const val MAX_OPEN_TASKS = 12
@@ -223,21 +224,27 @@ class AppRepository(
         val usageStatsManager = appContext.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
         val now = System.currentTimeMillis()
 
-        val lastResumedByPkg = HashMap<String, Long>()
+        val lastActivityByPkg = HashMap<String, Long>()
         runCatching {
             val events = usageStatsManager?.queryEvents(now - USAGE_LOOKBACK_MS, now) ?: return@runCatching
             val event = UsageEvents.Event()
             @Suppress("DEPRECATION")
-            val legacyForeground = UsageEvents.Event.MOVE_TO_FOREGROUND
+            val legacyFg = UsageEvents.Event.MOVE_TO_FOREGROUND
+            @Suppress("DEPRECATION")
+            val legacyBg = UsageEvents.Event.MOVE_TO_BACKGROUND
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 val type = event.eventType
-                if (type == UsageEvents.Event.ACTIVITY_RESUMED || type == legacyForeground) {
+                if (type == UsageEvents.Event.ACTIVITY_RESUMED ||
+                    type == UsageEvents.Event.ACTIVITY_PAUSED ||
+                    type == legacyFg ||
+                    type == legacyBg
+                ) {
                     val pkg = event.packageName ?: continue
                     if (pkg == appContext.packageName || !appByPkg.containsKey(pkg)) continue
-                    val prev = lastResumedByPkg[pkg] ?: 0L
+                    val prev = lastActivityByPkg[pkg] ?: 0L
                     if (event.timeStamp > prev) {
-                        lastResumedByPkg[pkg] = event.timeStamp
+                        lastActivityByPkg[pkg] = event.timeStamp
                     }
                 }
             }
@@ -254,7 +261,7 @@ class AppRepository(
             }
         }
 
-        lastResumedByPkg.entries
+        lastActivityByPkg.entries
             .asSequence()
             .filter { (pkg, ts) ->
                 val cutoff = maxOf(dismissedTaskTimestamps[pkg] ?: 0L, clearCutoff)
@@ -303,6 +310,15 @@ class AppRepository(
             }
             latestPkg?.takeIf { it != appContext.packageName }
         }.getOrNull()
+    }
+
+    fun notifyPackageForegrounded(packageName: String) {
+        if (packageName.isBlank() || packageName == appContext.packageName) return
+        if (dismissedTaskTimestamps.remove(packageName) != null) {
+            persistDismissedTimestampsAsync()
+        }
+        val match = _apps.value.firstOrNull { it.packageName == packageName } ?: return
+        recordTaskLaunch(match)
     }
 
     fun launchApp(
@@ -369,6 +385,7 @@ class AppRepository(
         val target = _openTasks.value.firstOrNull { it.id == taskId } ?: return
         dismissedTaskTimestamps[target.packageName] = System.currentTimeMillis() + DISMISS_GRACE_MS
         _openTasks.value = _openTasks.value.filterNot { it.id == taskId }.toImmutableList()
+        TaskSnapshotCache.remove(target.packageName)
         MeeGoNotificationListener.stopMediaForPackage(target.packageName)
         persistDismissedTimestampsAsync()
         scope.launch(Dispatchers.IO) {
@@ -382,6 +399,7 @@ class AppRepository(
         val packages = _openTasks.value.map { it.packageName }
         packages.forEach { dismissedTaskTimestamps[it] = stamp }
         _openTasks.value = persistentListOf()
+        TaskSnapshotCache.clear()
         packages.forEach { MeeGoNotificationListener.stopMediaForPackage(it) }
         persistDismissedTimestampsAsync()
         scope.launch(Dispatchers.IO) {

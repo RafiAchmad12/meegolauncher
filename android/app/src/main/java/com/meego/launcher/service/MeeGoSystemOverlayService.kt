@@ -7,14 +7,17 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.PowerManager
+import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -25,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.core.content.ContextCompat
@@ -42,32 +46,44 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.meego.launcher.MeeGoApplication
 import com.meego.launcher.data.SystemController
+import com.meego.launcher.engine.TaskSnapshotCache
 import com.meego.launcher.ui.components.HarmattanStatusBar
 import com.meego.launcher.ui.components.HarmattanStatusMenuOverlay
 import com.meego.launcher.ui.home.MainActivity
 import com.meego.launcher.ui.lock.MeeGoLockActivity
 import com.meego.launcher.ui.settings.MeeGoPreferences
 import com.meego.launcher.ui.theme.MeeGoTheme
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 /**
- * Optional Global Status Bar overlay (disabled by default for Banking-Safe Zero-Accessibility Mode).
- * - Zero accessibility event sniffing (eventTypes = 0), zero window content retrieval, zero screenshots.
- * - Auto-hides (View.GONE + FLAG_NOT_TOUCHABLE) whenever the launcher/lock screen is active,
- *   the screen is off, Keyguard is locked, or UsageStatsManager detects a foreground third-party app.
- * - Supports instant one-tap Banking Safe Mode via disableSelf().
+ * Optional Full MeeGo Accessibility Service (disabled immediately in Banking Safe Mode):
+ * - Renders the MeeGo status bar & curtain over third-party apps (auto-hides on launcher/lock/screen-off).
+ * - Captures throttled live app window previews for Open Applications (excludes Knox/biometrics/auth).
+ * - Revokes itself in 1 tap via BankingSafeTileService / Status Menu (`disableSelf()`).
  */
 @SuppressLint("AccessibilityPolicy")
 class MeeGoSystemOverlayService : AccessibilityService() {
 
     companion object {
+        private const val SNAPSHOT_TARGET_WIDTH = 360
+        private const val INITIAL_CAPTURE_DELAY_MS = 750L
+        private const val REFRESH_CAPTURE_INTERVAL_MS = 12_000L
+        private const val MIN_RATE_LIMIT_MS = 1400L
+
         private val _overlayHeightPx = MutableStateFlow(0)
         val overlayHeightPx: StateFlow<Int> = _overlayHeightPx.asStateFlow()
 
@@ -80,12 +96,9 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         @Volatile
         private var instance: MeeGoSystemOverlayService? = null
 
-        /**
-         * Immediately revokes the AccessibilityService binding via disableSelf() and destroys any
-         * overlay window so banking & payment apps pass RASP checks instantaneously.
-         */
         fun enterBankingSafeMode(context: Context? = null): Boolean {
             val svc = instance
+            TaskSnapshotCache.clear()
             if (svc != null) {
                 svc.teardownAndDisableSelf()
                 context?.let { BankingSafeTileService.requestTileSync(it) }
@@ -106,11 +119,24 @@ class MeeGoSystemOverlayService : AccessibilityService() {
     private var lifecycleOwner: OverlayLifecycleOwner? = null
     private var statusBarHeightPx: Int = 64
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val screenshotExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private var captureLoopJob: Job? = null
+    @Volatile
+    private var currentForegroundPackage: String? = null
+    @Volatile
+    private var lastCaptureAtMs: Long = 0L
+    @Volatile
+    private var thirdPartyMenuOpen: Boolean = false
+
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     _isScreenInteractive.value = false
+                    captureLoopJob?.cancel()
+                    captureLoopJob = null
+                    thirdPartyMenuOpen = false
                     updateOverlayBounds(suppressOverlay = true, expanded = false)
                     if (MeeGoPreferences.isLockOnWakeEnabled(this@MeeGoSystemOverlayService)) {
                         launchLockScreenSilently()
@@ -205,12 +231,9 @@ class MeeGoSystemOverlayService : AccessibilityService() {
                         statusBarHeightPx = statusBarHeightPx,
                         systemController = systemController,
                         onWindowModeChange = { suppressOverlay, expanded ->
-                            val fgThirdParty = MeeGoApplication.instance.appRepository
-                                .detectRecentForegroundPackage() != null
-                            val hideForSafety = suppressOverlay ||
-                                keyguardManager.isKeyguardLocked ||
-                                fgThirdParty
-                            updateOverlayBounds(hideForSafety, expanded && !hideForSafety)
+                            thirdPartyMenuOpen = expanded && !suppressOverlay
+                            val hide = suppressOverlay || keyguardManager.isKeyguardLocked
+                            updateOverlayBounds(hide, expanded && !hide)
                         },
                         onEnterBankingSafeMode = { teardownAndDisableSelf() },
                     )
@@ -236,7 +259,101 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         BankingSafeTileService.requestTileSync(this)
     }
 
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (!_isServiceActive.value || !_isScreenInteractive.value || keyguardManager.isKeyguardLocked) return
+        val pkg = event.packageName?.toString() ?: return
+        if (isIgnoredPackage(pkg)) return
+
+        val isNewForeground = currentForegroundPackage != pkg
+        currentForegroundPackage = pkg
+        if (isNewForeground) {
+            MeeGoApplication.instance.appRepository.notifyPackageForegrounded(pkg)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && (isNewForeground || captureLoopJob?.isActive != true)) {
+            captureLoopJob?.cancel()
+            captureLoopJob = serviceScope.launch {
+                delay(INITIAL_CAPTURE_DELAY_MS)
+                while (isActive &&
+                    _isServiceActive.value &&
+                    currentForegroundPackage == pkg &&
+                    _isScreenInteractive.value &&
+                    !keyguardManager.isKeyguardLocked &&
+                    !MainActivity.isForeground.value &&
+                    !MeeGoLockActivity.isForeground.value
+                ) {
+                    if (!thirdPartyMenuOpen) {
+                        captureSnapshotForPackage(pkg)
+                    }
+                    delay(REFRESH_CAPTURE_INTERVAL_MS)
+                }
+            }
+        }
+    }
+
+    private fun isIgnoredPackage(pkg: String): Boolean {
+        if (pkg.isBlank() || pkg == packageName || pkg == "com.android.systemui") return true
+        val lower = pkg.lowercase()
+        return lower.contains("inputmethod") ||
+            lower.contains("honeyboard") ||
+            lower.contains("gboard") ||
+            lower.contains("swiftkey") ||
+            lower.startsWith("com.samsung.knox") ||
+            lower.startsWith("com.samsung.android.biometrics") ||
+            lower.startsWith("com.samsung.android.authfw") ||
+            lower == "com.samsung.android.app.smartcapture"
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun captureSnapshotForPackage(targetPkg: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastCaptureAtMs < MIN_RATE_LIMIT_MS) return
+        lastCaptureAtMs = now
+
+        runCatching {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                screenshotExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val hwBuffer = screenshot.hardwareBuffer
+                        var hwBitmap: Bitmap? = null
+                        var swBitmap: Bitmap? = null
+                        var scaled: Bitmap? = null
+                        try {
+                            hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                            if (hwBitmap != null) {
+                                swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                if (swBitmap != null) {
+                                    val targetH = ((SNAPSHOT_TARGET_WIDTH.toFloat() * swBitmap.height.toFloat()) /
+                                        swBitmap.width.toFloat()).roundToInt().coerceAtLeast(SNAPSHOT_TARGET_WIDTH)
+                                    scaled = Bitmap.createScaledBitmap(
+                                        swBitmap,
+                                        SNAPSHOT_TARGET_WIDTH,
+                                        targetH,
+                                        true,
+                                    )
+                                    TaskSnapshotCache.put(targetPkg, scaled.asImageBitmap())
+                                }
+                            }
+                        } finally {
+                            if (swBitmap != null && swBitmap !== scaled) swBitmap.recycle()
+                            hwBitmap?.recycle()
+                            hwBuffer.close()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) = Unit
+                },
+            )
+        }
+    }
+
     private fun teardownAndDisableSelf() {
+        captureLoopJob?.cancel()
+        captureLoopJob = null
+        TaskSnapshotCache.clear()
         removeOverlayWindow()
         _isServiceActive.value = false
         _overlayHeightPx.value = 0
@@ -253,8 +370,6 @@ class MeeGoSystemOverlayService : AccessibilityService() {
         lifecycleOwner?.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         lifecycleOwner = null
     }
-
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
     override fun onInterrupt() = Unit
 
@@ -284,6 +399,9 @@ class MeeGoSystemOverlayService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        captureLoopJob?.cancel()
+        serviceScope.cancel()
+        screenshotExecutor.shutdownNow()
         if (instance === this) instance = null
         _isServiceActive.value = false
         _overlayHeightPx.value = 0

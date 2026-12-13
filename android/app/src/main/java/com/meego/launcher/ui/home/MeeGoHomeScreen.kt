@@ -61,7 +61,7 @@ fun MeeGoHomeScreen(
     writeSettingsGranted: Boolean,
     lockScreenOnWakeEnabled: Boolean,
     onToggleLockScreenOnWake: (Boolean) -> Unit,
-    onDisableAccessibilityNow: () -> Unit,
+    onToggleBankingSafeMode: () -> Unit,
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -181,7 +181,7 @@ fun MeeGoHomeScreen(
             onStatusMenuOpenChange = { statusMenuOpen = it },
             onBankingSafeClick = {
                 statusMenuOpen = false
-                onDisableAccessibilityNow()
+                onToggleBankingSafeMode()
             },
         )
 
@@ -194,7 +194,7 @@ fun MeeGoHomeScreen(
                 writeSettingsGranted = writeSettingsGranted,
                 lockScreenOnWakeEnabled = lockScreenOnWakeEnabled,
                 onToggleLockScreenOnWake = onToggleLockScreenOnWake,
-                onDisableAccessibilityNow = onDisableAccessibilityNow,
+                onDisableAccessibilityNow = onToggleBankingSafeMode,
                 onDismiss = { settingsOpen = false },
                 modifier = Modifier.zIndex(12f),
             )

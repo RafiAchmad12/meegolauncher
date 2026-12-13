@@ -62,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -77,12 +78,14 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.meego.launcher.data.AppRepository
 import com.meego.launcher.domain.model.MediaPlaybackState
 import com.meego.launcher.domain.model.MeeGoNotificationItem
 import com.meego.launcher.domain.model.OpenAppTask
 import com.meego.launcher.engine.IconPackEngine
 import com.meego.launcher.engine.IntentLauncher
+import com.meego.launcher.engine.TaskSnapshotCache
 import com.meego.launcher.ui.components.HarmattanGridScrollbar
 import com.meego.launcher.ui.components.SquircleAppIcon
 import com.meego.launcher.ui.theme.MeeGoColors
@@ -118,6 +121,7 @@ fun OpenAppsPane(
     var closeMode by remember { mutableStateOf(false) }
     var closingAllCascade by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+    val snapshotRevision by TaskSnapshotCache.revision.collectAsStateWithLifecycle()
     val gridScrollable by remember {
         derivedStateOf { gridState.canScrollForward || gridState.canScrollBackward }
     }
@@ -251,6 +255,9 @@ fun OpenAppsPane(
                             val activeMedia = remember(mediaState, task.packageName) {
                                 mediaState?.takeIf { it.packageName == task.packageName }
                             }
+                            val snapshot = remember(task.packageName, snapshotRevision) {
+                                TaskSnapshotCache[task.packageName]
+                            }
 
                             HarmattanTaskCard(
                                 task = task,
@@ -261,6 +268,7 @@ fun OpenAppsPane(
                                 isMostRecent = idx == 0,
                                 compact = columns == 3,
                                 allowDirectFlick = closeMode || !gridScrollable,
+                                snapshot = snapshot,
                                 latestNotif = latestNotif,
                                 activeMedia = activeMedia,
                                 appRepository = appRepository,
@@ -342,6 +350,7 @@ private fun HarmattanTaskCard(
     isMostRecent: Boolean,
     compact: Boolean,
     allowDirectFlick: Boolean,
+    snapshot: ImageBitmap?,
     latestNotif: MeeGoNotificationItem?,
     activeMedia: MediaPlaybackState?,
     appRepository: AppRepository,
@@ -486,118 +495,127 @@ private fun HarmattanTaskCard(
                 onLongClick = onEnterCloseMode,
             ),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(if (compact) 7.dp else 12.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            BasicText(
-                text = task.appName,
-                style = MeeGoTypography.NotificationTitle.copy(fontSize = if (compact) 10.5.sp else 13.sp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        if (snapshot != null) {
+            Image(
+                bitmap = snapshot,
+                contentDescription = task.appName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
             )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(if (compact) 7.dp else 12.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                BasicText(
+                    text = task.appName,
+                    style = MeeGoTypography.NotificationTitle.copy(fontSize = if (compact) 10.5.sp else 13.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
 
-            when {
-                activeMedia != null -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .padding(vertical = 8.dp),
-                        verticalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        activeMedia.albumArt?.let { art ->
-                            val artImage = remember(art) { art.asImageBitmap() }
-                            Image(
-                                bitmap = artImage,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(6.dp)),
+                when {
+                    activeMedia != null -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .padding(vertical = 8.dp),
+                            verticalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            activeMedia.albumArt?.let { art ->
+                                val artImage = remember(art) { art.asImageBitmap() }
+                                Image(
+                                    bitmap = artImage,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(6.dp)),
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            BasicText(
+                                text = activeMedia.title,
+                                style = MeeGoTypography.NotificationTitle.copy(fontSize = 11.5.sp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        BasicText(
-                            text = activeMedia.title,
-                            style = MeeGoTypography.NotificationTitle.copy(fontSize = 11.5.sp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        BasicText(
-                            text = if (activeMedia.isPlaying) "Playing · ${activeMedia.artist}" else "Paused",
-                            style = MeeGoTypography.CardBody.copy(fontSize = 10.sp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                latestNotif != null -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .padding(vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        BasicText(
-                            text = latestNotif.title,
-                            style = MeeGoTypography.NotificationTitle.copy(fontSize = if (compact) 10.sp else 12.sp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        BasicText(
-                            text = latestNotif.body,
-                            style = MeeGoTypography.NotificationBody.copy(
-                                fontSize = if (compact) 9.5.sp else 11.sp,
-                                color = Color(0xFFD0D0D0),
-                            ),
-                            maxLines = if (compact) 3 else 5,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        latestNotif.pictureBitmap?.let { pic ->
-                            val picImage = remember(pic) { pic.asImageBitmap() }
-                            Image(
-                                bitmap = picImage,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(6.dp)),
+                            BasicText(
+                                text = if (activeMedia.isPlaying) "Playing · ${activeMedia.artist}" else "Paused",
+                                style = MeeGoTypography.CardBody.copy(fontSize = 10.sp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
-                }
 
-                else -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        SquircleAppIcon(
-                            activityInfo = activityInfo,
-                            versionCode = matchingApp?.versionCode ?: 1L,
-                            iconEngine = iconEngine,
-                            precomputedKey = matchingApp?.iconCacheKey.orEmpty(),
-                            size = if (compact) 36.dp else 56.dp,
-                        )
+                    latestNotif != null -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .padding(vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            BasicText(
+                                text = latestNotif.title,
+                                style = MeeGoTypography.NotificationTitle.copy(fontSize = if (compact) 10.sp else 12.sp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            BasicText(
+                                text = latestNotif.body,
+                                style = MeeGoTypography.NotificationBody.copy(
+                                    fontSize = if (compact) 9.5.sp else 11.sp,
+                                    color = Color(0xFFD0D0D0),
+                                ),
+                                maxLines = if (compact) 3 else 5,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            latestNotif.pictureBitmap?.let { pic ->
+                                val picImage = remember(pic) { pic.asImageBitmap() }
+                                Image(
+                                    bitmap = picImage,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(6.dp)),
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SquircleAppIcon(
+                                activityInfo = activityInfo,
+                                versionCode = matchingApp?.versionCode ?: 1L,
+                                iconEngine = iconEngine,
+                                precomputedKey = matchingApp?.iconCacheKey.orEmpty(),
+                                size = if (compact) 36.dp else 56.dp,
+                            )
+                        }
                     }
                 }
+
+                BasicText(
+                    text = task.lastActiveLabel,
+                    style = MeeGoTypography.CardBody.copy(fontSize = 10.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-
-            BasicText(
-                text = task.lastActiveLabel,
-                style = MeeGoTypography.CardBody.copy(fontSize = 10.sp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
 
         if (closeMode) {
