@@ -15,6 +15,7 @@ data class MeeGoAppItem(
     val userHandle: UserHandle,
     val versionCode: Long,
     val pinned: Boolean = false,
+    val isSystemApp: Boolean = false,
 )
 
 @Immutable

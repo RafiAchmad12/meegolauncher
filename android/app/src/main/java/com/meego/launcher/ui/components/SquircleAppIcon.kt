@@ -23,7 +23,7 @@ import com.meego.launcher.engine.IconPackEngine
 import com.meego.launcher.engine.SquirclePath
 import com.meego.launcher.ui.theme.MeeGoColors
 
-private object SquircleComposeShape : Shape {
+object SquircleShape : Shape {
     override fun createOutline(
         size: Size,
         layoutDirection: LayoutDirection,
@@ -40,7 +40,7 @@ fun SquircleAppIcon(
     activityInfo: LauncherActivityInfo?,
     versionCode: Long,
     iconEngine: IconPackEngine,
-    size: Dp = 58.dp,
+    size: Dp = 64.dp,
     modifier: Modifier = Modifier,
 ) {
     val cacheKey = if (activityInfo != null) {
@@ -70,7 +70,7 @@ fun SquircleAppIcon(
         Box(
             modifier = modifier
                 .size(size)
-                .background(MeeGoColors.SurfaceCard, shape = SquircleComposeShape),
+                .background(MeeGoColors.CardDarkSurface, shape = SquircleShape),
         )
     }
 }
