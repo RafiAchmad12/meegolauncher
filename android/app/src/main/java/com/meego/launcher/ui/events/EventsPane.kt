@@ -1,15 +1,19 @@
 package com.meego.launcher.ui.events
 
 import android.content.Intent
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,16 +37,25 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,9 +77,9 @@ import java.util.Locale
 
 /**
  * View 1: Authentic Borderless Editorial Nokia N9 Events Feed (Walkthrough 04:12–04:30).
- * - Horizontal swipes NEVER get intercepted by row swipe gestures so 3-pane carousel gliding is 100% fluid.
- * - Notifications sit borderless on #000000 with crisp 1dp hairlines, inline photos, direct-reply,
- *   per-item dismiss on long-press (or subtle top-right "Clear" pill matching real Harmattan).
+ * - Horizontal swipes NEVER get intercepted by row gestures so 3-pane carousel gliding is 100% fluid.
+ * - Live-ticking, scrubbable media strip with crisp monochrome Canvas vectors (zero Samsung emojis).
+ * - Real interactive notification action buttons (Mark as read, Archive, etc.) + inline direct-reply.
  */
 @Composable
 fun EventsPane(
@@ -108,7 +121,7 @@ fun EventsPane(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
         ) {
-            // Editorial N9 Header: Large Light Day + Muted Full Date + Clear button when notifications exist
+            // Editorial N9 Header: Large Light Day + Muted Full Date + Clear button
             item(key = "events_header") {
                 Row(
                     modifier = Modifier
@@ -256,7 +269,10 @@ fun EventsPane(
 
             if (mediaState != null) {
                 item(key = "media_strip") {
-                    BorderlessMediaStrip(mediaState)
+                    BorderlessMediaStrip(
+                        mediaState = mediaState,
+                        onOpenPlayer = { appRepository.launchPackage(mediaState.packageName) },
+                    )
                 }
             }
 
@@ -287,6 +303,10 @@ fun EventsPane(
                             }
                             val sent = IntentLauncher.sendNotificationIntent(context, item.contentIntent)
                             if (!sent) appRepository.launchPackage(item.packageName)
+                        },
+                        onActionClick = { actionIntent ->
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            IntentLauncher.sendNotificationIntent(context, actionIntent)
                         },
                         onDismiss = {
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -322,11 +342,45 @@ private fun BorderlessPromptRow(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun BorderlessMediaStrip(mediaState: MediaPlaybackState) {
+private fun BorderlessMediaStrip(
+    mediaState: MediaPlaybackState,
+    onOpenPlayer: () -> Unit,
+) {
+    val view = LocalView.current
+    var livePositionMs by remember(mediaState) { mutableLongStateOf(mediaState.positionMs) }
+    var barWidthPx by remember { mutableFloatStateOf(1f) }
+
+    // Real-time 500ms playback interpolation while playing so progress bar ticks smoothly
+    LaunchedEffect(
+        mediaState.isPlaying,
+        mediaState.positionMs,
+        mediaState.durationMs,
+        mediaState.lastPositionUpdateElapsedMs,
+        mediaState.playbackSpeed,
+    ) {
+        fun computePosition(): Long {
+            val base = mediaState.positionMs.coerceAtLeast(0L)
+            val est = if (mediaState.isPlaying && mediaState.lastPositionUpdateElapsedMs > 0L) {
+                val deltaMs = (SystemClock.elapsedRealtime() - mediaState.lastPositionUpdateElapsedMs)
+                    .coerceAtLeast(0L)
+                base + (deltaMs * mediaState.playbackSpeed).toLong()
+            } else {
+                base
+            }
+            return if (mediaState.durationMs > 0L) est.coerceIn(0L, mediaState.durationMs) else est
+        }
+
+        livePositionMs = computePosition()
+        while (mediaState.isPlaying) {
+            delay(500L)
+            livePositionMs = computePosition()
+        }
+    }
+
     val progress = if (mediaState.durationMs > 0L) {
-        (mediaState.positionMs.toFloat() / mediaState.durationMs.toFloat()).coerceIn(0f, 1f)
+        (livePositionMs.toFloat() / mediaState.durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
-        0.35f
+        0f
     }
 
     Column(
@@ -340,67 +394,147 @@ private fun BorderlessMediaStrip(mediaState: MediaPlaybackState) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val art = mediaState.albumArt
-            if (art != null) {
-                val artImage = remember(art) { art.asImageBitmap() }
-                Image(
-                    bitmap = artImage,
-                    contentDescription = mediaState.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(SquircleShape),
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(SquircleShape)
-                        .background(MeeGoColors.NokiaMeeGoBlue),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    BasicText("♪", style = MeeGoTypography.SectionHeader)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onOpenPlayer),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val art = mediaState.albumArt
+                if (art != null) {
+                    val artImage = remember(art) { art.asImageBitmap() }
+                    Image(
+                        bitmap = artImage,
+                        contentDescription = mediaState.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(SquircleShape),
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(SquircleShape)
+                            .background(MeeGoColors.NokiaMeeGoBlue),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MusicNoteVector(modifier = Modifier.size(20.dp))
+                    }
                 }
-            }
 
-            Column(modifier = Modifier.weight(1f)) {
-                BasicText(
-                    text = mediaState.title,
-                    style = MeeGoTypography.NotificationTitle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (mediaState.artist.isNotBlank()) {
+                Column(modifier = Modifier.weight(1f)) {
                     BasicText(
-                        text = mediaState.artist,
-                        style = MeeGoTypography.NotificationBody,
+                        text = mediaState.title,
+                        style = MeeGoTypography.NotificationTitle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (mediaState.artist.isNotBlank()) {
+                        BasicText(
+                            text = mediaState.artist,
+                            style = MeeGoTypography.NotificationBody,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                MonoControlBtn("⏮") { MeeGoNotificationListener.skipPrevious() }
-                MonoControlBtn(if (mediaState.isPlaying) "⏸" else "▶", active = true) {
-                    MeeGoNotificationListener.toggleMediaPlayPause()
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MediaVectorButton(
+                    active = false,
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        MeeGoNotificationListener.skipPrevious()
+                    },
+                ) {
+                    MediaSkipVector(isNext = false, modifier = Modifier.size(13.dp))
                 }
-                MonoControlBtn("⏭") { MeeGoNotificationListener.skipNext() }
+                MediaVectorButton(
+                    active = true,
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        MeeGoNotificationListener.toggleMediaPlayPause()
+                    },
+                ) {
+                    if (mediaState.isPlaying) {
+                        MediaPauseVector(modifier = Modifier.size(13.dp))
+                    } else {
+                        MediaPlayVector(modifier = Modifier.size(13.dp))
+                    }
+                }
+                MediaVectorButton(
+                    active = false,
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        MeeGoNotificationListener.skipNext()
+                    },
+                ) {
+                    MediaSkipVector(isNext = true, modifier = Modifier.size(13.dp))
+                }
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.dp)
-                .background(Color(0xFF1F1F1F)),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(progress)
-                    .height(2.dp)
-                    .background(MeeGoColors.NokiaMeeGoBlue),
-            )
+        if (mediaState.durationMs > 0L) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+                        .pointerInput(mediaState.durationMs) {
+                            detectTapGestures { offset ->
+                                val frac = (offset.x / barWidthPx).coerceIn(0f, 1f)
+                                val target = (frac * mediaState.durationMs).toLong()
+                                livePositionMs = target
+                                MeeGoNotificationListener.seekTo(target)
+                            }
+                        }
+                        .pointerInput(mediaState.durationMs) {
+                            detectHorizontalDragGestures { change, _ ->
+                                change.consume()
+                                val frac = (change.position.x / barWidthPx).coerceIn(0f, 1f)
+                                val target = (frac * mediaState.durationMs).toLong()
+                                livePositionMs = target
+                                MeeGoNotificationListener.seekTo(target)
+                            }
+                        },
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(Color(0xFF242424)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progress)
+                                .height(3.dp)
+                                .background(MeeGoColors.NokiaMeeGoBlue, RoundedCornerShape(99.dp)),
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    BasicText(
+                        text = formatMediaTime(livePositionMs),
+                        style = MeeGoTypography.CardBody.copy(fontSize = 10.5.sp, color = MeeGoColors.InkMuted),
+                    )
+                    BasicText(
+                        text = formatMediaTime(mediaState.durationMs),
+                        style = MeeGoTypography.CardBody.copy(fontSize = 10.5.sp, color = MeeGoColors.InkMuted),
+                    )
+                }
+            }
         }
     }
 
@@ -412,17 +546,109 @@ private fun BorderlessMediaStrip(mediaState: MediaPlaybackState) {
     )
 }
 
+private fun formatMediaTime(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return String.format(Locale.US, "%d:%02d", mins, secs)
+}
+
 @Composable
-private fun MonoControlBtn(symbol: String, active: Boolean = false, onClick: () -> Unit) {
+private fun MediaVectorButton(
+    active: Boolean,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit,
+) {
     Box(
         modifier = Modifier
-            .size(32.dp)
+            .size(34.dp)
             .clip(CircleShape)
             .background(if (active) MeeGoColors.NokiaMeeGoBlue else MeeGoColors.CardElevated)
+            .border(
+                1.dp,
+                if (active) MeeGoColors.MeeGoCyanGlow.copy(alpha = 0.45f) else MeeGoColors.DividerHairline,
+                CircleShape,
+            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        BasicText(symbol, style = MeeGoTypography.AppLabel)
+        icon()
+    }
+}
+
+@Composable
+private fun MediaPlayVector(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val path = Path().apply {
+            moveTo(size.width * 0.22f, size.height * 0.12f)
+            lineTo(size.width * 0.88f, size.height * 0.50f)
+            lineTo(size.width * 0.22f, size.height * 0.88f)
+            close()
+        }
+        drawPath(path, color = MeeGoColors.InkPrimary)
+    }
+}
+
+@Composable
+private fun MediaPauseVector(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val barW = size.width * 0.24f
+        val barH = size.height * 0.72f
+        val top = (size.height - barH) / 2f
+        drawRect(color = MeeGoColors.InkPrimary, topLeft = Offset(size.width * 0.20f, top), size = Size(barW, barH))
+        drawRect(color = MeeGoColors.InkPrimary, topLeft = Offset(size.width * 0.56f, top), size = Size(barW, barH))
+    }
+}
+
+@Composable
+private fun MediaSkipVector(isNext: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val barW = size.width * 0.14f
+        val h = size.height * 0.70f
+        val top = (size.height - h) / 2f
+        if (isNext) {
+            val tri = Path().apply {
+                moveTo(size.width * 0.14f, top)
+                lineTo(size.width * 0.68f, size.height * 0.5f)
+                lineTo(size.width * 0.14f, top + h)
+                close()
+            }
+            drawPath(tri, color = MeeGoColors.InkPrimary)
+            drawRect(color = MeeGoColors.InkPrimary, topLeft = Offset(size.width * 0.74f, top), size = Size(barW, h))
+        } else {
+            drawRect(color = MeeGoColors.InkPrimary, topLeft = Offset(size.width * 0.12f, top), size = Size(barW, h))
+            val tri = Path().apply {
+                moveTo(size.width * 0.86f, top)
+                lineTo(size.width * 0.32f, size.height * 0.5f)
+                lineTo(size.width * 0.86f, top + h)
+                close()
+            }
+            drawPath(tri, color = MeeGoColors.InkPrimary)
+        }
+    }
+}
+
+@Composable
+private fun MusicNoteVector(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val stroke = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
+        val path = Path().apply {
+            moveTo(size.width * 0.38f, size.height * 0.74f)
+            lineTo(size.width * 0.38f, size.height * 0.22f)
+            lineTo(size.width * 0.82f, size.height * 0.14f)
+            lineTo(size.width * 0.82f, size.height * 0.64f)
+        }
+        drawPath(path, color = MeeGoColors.InkPrimary, style = stroke)
+        drawCircle(
+            color = MeeGoColors.InkPrimary,
+            radius = size.width * 0.13f,
+            center = Offset(size.width * 0.28f, size.height * 0.76f),
+        )
+        drawCircle(
+            color = MeeGoColors.InkPrimary,
+            radius = size.width * 0.13f,
+            center = Offset(size.width * 0.72f, size.height * 0.66f),
+        )
     }
 }
 
@@ -431,6 +657,7 @@ private fun MonoControlBtn(symbol: String, active: Boolean = false, onClick: () 
 private fun BorderlessNotificationRow(
     item: MeeGoNotificationItem,
     onLaunch: () -> Unit,
+    onActionClick: (android.app.PendingIntent) -> Unit,
     onDismiss: () -> Unit,
     onReply: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -559,8 +786,14 @@ private fun BorderlessNotificationRow(
                     BasicText(
                         text = item.appName,
                         style = MeeGoTypography.CardBody.copy(fontSize = 11.sp, color = MeeGoColors.InkMuted),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         if (item.canReply) {
                             BasicText(
                                 text = if (showReplyBox) "Cancel" else "Reply",
@@ -570,6 +803,20 @@ private fun BorderlessNotificationRow(
                                 ),
                                 modifier = Modifier
                                     .clickable { showReplyBox = !showReplyBox }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                        item.actions.forEach { action ->
+                            BasicText(
+                                text = action.title,
+                                style = MeeGoTypography.AppLabel.copy(
+                                    fontSize = 11.5.sp,
+                                    color = MeeGoColors.MeeGoCyanGlow,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clickable { onActionClick(action.actionIntent) }
                                     .padding(horizontal = 4.dp, vertical = 2.dp),
                             )
                         }

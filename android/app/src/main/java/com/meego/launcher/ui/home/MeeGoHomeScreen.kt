@@ -14,6 +14,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -99,6 +100,9 @@ fun MeeGoHomeScreen(
     val cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val overlayTopDp = with(density) { overlayHeightPx.toDp() }
     val statusBarHeight = maxOf(cutoutTopDp, overlayTopDp, 32.dp)
+    val activeLogicalPane by remember {
+        derivedStateOf { Math.floorMod(pagerState.currentPage, 3) }
+    }
 
     Box(
         modifier = Modifier
@@ -128,12 +132,14 @@ fun MeeGoHomeScreen(
                 )
 
                 1 -> ApplicationsPaneHost(
+                    isActivePane = activeLogicalPane == 1,
                     appRepository = appRepository,
                     iconEngine = iconEngine,
                     onOpenSettings = { settingsOpen = true },
                 )
 
                 else -> OpenAppsPaneHost(
+                    isActivePane = activeLogicalPane == 2,
                     appRepository = appRepository,
                     iconEngine = iconEngine,
                     usageAccessGranted = usageAccessGranted,
@@ -191,6 +197,7 @@ private fun EventsPaneHost(
 
 @Composable
 private fun ApplicationsPaneHost(
+    isActivePane: Boolean,
     appRepository: AppRepository,
     iconEngine: IconPackEngine,
     onOpenSettings: () -> Unit,
@@ -205,6 +212,7 @@ private fun ApplicationsPaneHost(
     }
 
     ApplicationsPane(
+        isActivePane = isActivePane,
         apps = apps,
         unreadCounts = unreadCounts,
         appRepository = appRepository,
@@ -218,6 +226,7 @@ private fun ApplicationsPaneHost(
 
 @Composable
 private fun OpenAppsPaneHost(
+    isActivePane: Boolean,
     appRepository: AppRepository,
     iconEngine: IconPackEngine,
     usageAccessGranted: Boolean,
@@ -227,6 +236,7 @@ private fun OpenAppsPaneHost(
     val mediaState by MeeGoNotificationListener.mediaState.collectAsState()
 
     OpenAppsPane(
+        isActivePane = isActivePane,
         tasks = openTasks,
         notifications = notifications,
         mediaState = mediaState,

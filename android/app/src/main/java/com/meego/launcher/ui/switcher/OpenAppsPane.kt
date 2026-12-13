@@ -102,6 +102,7 @@ import kotlin.math.roundToInt
  */
 @Composable
 fun OpenAppsPane(
+    isActivePane: Boolean,
     tasks: List<OpenAppTask>,
     notifications: List<MeeGoNotificationItem>,
     mediaState: MediaPlaybackState?,
@@ -127,6 +128,10 @@ fun OpenAppsPane(
         val dm = context.resources.displayMetrics
         (dm.widthPixels.toFloat() / dm.heightPixels.toFloat().coerceAtLeast(1f))
             .coerceIn(0.40f, 0.75f)
+    }
+
+    LaunchedEffect(isActivePane) {
+        if (!isActivePane) closeMode = false
     }
 
     LaunchedEffect(tasks.isEmpty()) {

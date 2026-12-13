@@ -20,6 +20,12 @@ data class MeeGoAppItem(
 )
 
 @Immutable
+data class NotificationActionItem(
+    val title: String,
+    val actionIntent: PendingIntent,
+)
+
+@Immutable
 data class MeeGoNotificationItem(
     val key: String,
     val packageName: String,
@@ -36,6 +42,7 @@ data class MeeGoNotificationItem(
     val avatarBitmap: Bitmap? = null,
     val pictureBitmap: Bitmap? = null,
     val replies: List<String> = emptyList(),
+    val actions: List<NotificationActionItem> = emptyList(),
 )
 
 @Immutable
@@ -47,6 +54,8 @@ data class MediaPlaybackState(
     val isPlaying: Boolean,
     val positionMs: Long,
     val durationMs: Long,
+    val playbackSpeed: Float = 1f,
+    val lastPositionUpdateElapsedMs: Long = 0L,
     val albumArt: Bitmap? = null,
 )
 

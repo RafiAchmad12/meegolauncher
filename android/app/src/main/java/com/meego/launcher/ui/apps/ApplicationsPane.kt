@@ -18,6 +18,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -67,6 +68,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -95,7 +98,10 @@ import com.meego.launcher.ui.theme.MeeGoColors
 import com.meego.launcher.ui.theme.MeeGoMotion
 import com.meego.launcher.ui.theme.MeeGoTypography
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * View 2: Applications Grid (Center / Default Pane) — Milestone 2:
@@ -105,6 +111,7 @@ import kotlin.math.roundToInt
  */
 @Composable
 fun ApplicationsPane(
+    isActivePane: Boolean,
     apps: List<MeeGoAppItem>,
     unreadCounts: Map<String, Int>,
     appRepository: AppRepository,
@@ -138,6 +145,20 @@ fun ApplicationsPane(
         } else {
             imeWasVisibleDuringSearch = false
             focusManager.clearFocus(force = true)
+        }
+    }
+
+    // Exit Rearrange Mode & Search cleanly whenever the user swipes away to another Home pane
+    LaunchedEffect(isActivePane) {
+        if (!isActivePane) {
+            rearrangeMode = false
+            draggingAppId = null
+            dragTranslation = Offset.Zero
+            if (searchVisible) {
+                searchVisible = false
+                searchQuery = ""
+                focusManager.clearFocus(force = true)
+            }
         }
     }
 
@@ -339,20 +360,22 @@ fun ApplicationsPane(
                     item(key = "builtin_search", contentType = "builtin_tile") {
                         BuiltinN9SquircleTile(
                             label = "Search",
-                            glyph = "⌕",
                             topColor = Color(0xFF262A30),
                             bottomColor = Color(0xFF121417),
                             onClick = { searchVisible = !searchVisible },
-                        )
+                        ) {
+                            SearchGlassVector(modifier = Modifier.size(26.dp))
+                        }
                     }
                     item(key = "builtin_harmattan", contentType = "builtin_tile") {
                         BuiltinN9SquircleTile(
                             label = "Settings",
-                            glyph = "⚙",
                             topColor = Color(0xFF1A9FFF),
                             bottomColor = Color(0xFF005B9E),
                             onClick = onOpenSettings,
-                        )
+                        ) {
+                            SettingsGearVector(modifier = Modifier.size(26.dp))
+                        }
                     }
                 }
 
@@ -377,7 +400,6 @@ fun ApplicationsPane(
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             onLaunchApp(app, view, sourceBounds)
                         },
-                        onOpenInfo = { appRepository.openAppInfo(app.packageName) },
                         onUninstall = {
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             appRepository.uninstallApp(app.packageName)
@@ -441,7 +463,6 @@ private fun AppGridTile(
     appRepository: AppRepository,
     iconEngine: IconPackEngine,
     onLaunch: (Rect?) -> Unit,
-    onOpenInfo: () -> Unit,
     onUninstall: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -483,21 +504,18 @@ private fun AppGridTile(
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
+                enabled = !rearrangeMode,
                 onClick = {
-                    if (rearrangeMode) {
-                        onOpenInfo()
-                    } else {
-                        val b = coordsRef.coords?.takeIf { it.isAttached }?.boundsInWindow()
-                        val rect = b?.let {
-                            Rect(
-                                it.left.roundToInt(),
-                                it.top.roundToInt(),
-                                it.right.roundToInt(),
-                                it.bottom.roundToInt(),
-                            )
-                        }
-                        onLaunch(rect)
+                    val b = coordsRef.coords?.takeIf { it.isAttached }?.boundsInWindow()
+                    val rect = b?.let {
+                        Rect(
+                            it.left.roundToInt(),
+                            it.top.roundToInt(),
+                            it.right.roundToInt(),
+                            it.bottom.roundToInt(),
+                        )
                     }
+                    onLaunch(rect)
                 },
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -593,10 +611,10 @@ private fun Modifier.harmattanWobble(alphaValue: Float): Modifier = composed {
 @Composable
 private fun BuiltinN9SquircleTile(
     label: String,
-    glyph: String,
     topColor: Color,
     bottomColor: Color,
     onClick: () -> Unit,
+    icon: @Composable () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -628,13 +646,7 @@ private fun BuiltinN9SquircleTile(
                 .border(1.dp, Color(0x29FFFFFF), SquircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            BasicText(
-                text = glyph,
-                style = MeeGoTypography.SectionHeader.copy(
-                    fontSize = 24.sp,
-                    color = MeeGoColors.InkPrimary,
-                ),
-            )
+            icon()
         }
         Spacer(modifier = Modifier.height(6.dp))
         BasicText(
@@ -643,6 +655,54 @@ private fun BuiltinN9SquircleTile(
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun SearchGlassVector(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val stroke = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+        val radius = size.minDimension * 0.31f
+        val center = Offset(size.width * 0.43f, size.height * 0.43f)
+        drawCircle(color = MeeGoColors.InkPrimary, radius = radius, center = center, style = stroke)
+        drawLine(
+            color = MeeGoColors.InkPrimary,
+            start = Offset(center.x + radius * 0.72f, center.y + radius * 0.72f),
+            end = Offset(size.width * 0.86f, size.height * 0.86f),
+            strokeWidth = 2.8.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+private fun SettingsGearVector(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val outerR = size.minDimension * 0.44f
+        val ringR = size.minDimension * 0.28f
+        val toothStroke = 2.8.dp.toPx()
+        for (i in 0 until 8) {
+            val rad = (i * 45.0) * PI / 180.0
+            val sx = cx + (ringR * cos(rad)).toFloat()
+            val sy = cy + (ringR * sin(rad)).toFloat()
+            val ex = cx + (outerR * cos(rad)).toFloat()
+            val ey = cy + (outerR * sin(rad)).toFloat()
+            drawLine(
+                color = MeeGoColors.InkPrimary,
+                start = Offset(sx, sy),
+                end = Offset(ex, ey),
+                strokeWidth = toothStroke,
+                cap = StrokeCap.Round,
+            )
+        }
+        drawCircle(
+            color = MeeGoColors.InkPrimary,
+            radius = ringR,
+            center = Offset(cx, cy),
+            style = Stroke(width = 3.0.dp.toPx()),
         )
     }
 }

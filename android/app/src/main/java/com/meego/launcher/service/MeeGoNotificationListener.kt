@@ -16,12 +16,14 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.LruCache
 import com.meego.launcher.MeeGoApplication
 import com.meego.launcher.domain.model.MediaPlaybackState
 import com.meego.launcher.domain.model.MeeGoNotificationItem
+import com.meego.launcher.domain.model.NotificationActionItem
 import com.meego.launcher.engine.IconPackEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -114,6 +116,15 @@ class MeeGoNotificationListener : NotificationListenerService() {
         fun skipPrevious() {
             activeMediaController?.transportControls?.skipToPrevious()
         }
+
+        fun seekTo(positionMs: Long) {
+            val clamped = positionMs.coerceAtLeast(0L)
+            activeMediaController?.transportControls?.seekTo(clamped)
+            _mediaState.value = _mediaState.value?.copy(
+                positionMs = clamped,
+                lastPositionUpdateElapsedMs = SystemClock.elapsedRealtime(),
+            )
+        }
     }
 
     private var mediaSessionManager: MediaSessionManager? = null
@@ -202,8 +213,11 @@ class MeeGoNotificationListener : NotificationListenerService() {
         val art = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
         val duration = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
-        val position = playback?.position ?: 0L
+        val position = (playback?.position ?: 0L).coerceAtLeast(0L)
         val isPlaying = playback?.state == PlaybackState.STATE_PLAYING
+        val speed = playback?.playbackSpeed?.takeIf { it > 0f } ?: if (isPlaying) 1f else 0f
+        val updatedElapsed = playback?.lastPositionUpdateTime?.takeIf { it > 0L }
+            ?: SystemClock.elapsedRealtime()
 
         _mediaState.value = MediaPlaybackState(
             packageName = controller.packageName,
@@ -213,6 +227,8 @@ class MeeGoNotificationListener : NotificationListenerService() {
             isPlaying = isPlaying,
             positionMs = position,
             durationMs = duration,
+            playbackSpeed = speed,
+            lastPositionUpdateElapsedMs = updatedElapsed,
             albumArt = art,
         )
     }
@@ -263,6 +279,7 @@ class MeeGoNotificationListener : NotificationListenerService() {
                 if (replyPair != null) {
                     replyActions[sbn.key] = replyPair
                 }
+                val actionButtons = extractInteractiveActions(notification)
 
                 MeeGoNotificationItem(
                     key = sbn.key,
@@ -280,6 +297,7 @@ class MeeGoNotificationListener : NotificationListenerService() {
                     avatarBitmap = avatar,
                     pictureBitmap = picture,
                     replies = existingReplies[sbn.key].orEmpty(),
+                    actions = actionButtons,
                 )
             }
 
@@ -383,5 +401,23 @@ class MeeGoNotificationListener : NotificationListenerService() {
             }
         }
         return null
+    }
+
+    private fun extractInteractiveActions(notification: Notification): List<NotificationActionItem> {
+        val actions = notification.actions ?: return emptyList()
+        return actions
+            .asSequence()
+            .filter { action ->
+                val hasReply = action.remoteInputs?.any { it.allowFreeFormInput } == true
+                !hasReply && action.actionIntent != null && !action.title.isNullOrBlank()
+            }
+            .take(2)
+            .map { action ->
+                NotificationActionItem(
+                    title = action.title.toString().trim(),
+                    actionIntent = action.actionIntent,
+                )
+            }
+            .toList()
     }
 }
