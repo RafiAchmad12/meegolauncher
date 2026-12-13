@@ -14,6 +14,7 @@ data class MeeGoAppItem(
     val componentName: ComponentName,
     val userHandle: UserHandle,
     val versionCode: Long,
+    val iconCacheKey: String = "",
     val pinned: Boolean = false,
     val isSystemApp: Boolean = false,
 )

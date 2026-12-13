@@ -19,13 +19,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.palette.graphics.Palette
+import com.meego.launcher.domain.model.MeeGoAppItem
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Module B: Off-thread N9 squircle icon masking, white-background elimination, and Palette tint extraction.
+ * Module B: Off-thread N9 squircle icon masking, white-background elimination,
+ * startup memory pre-warming, and non-blocking Palette tint extraction.
  */
 class IconPackEngine(private val context: Context) {
 
@@ -34,9 +39,15 @@ class IconPackEngine(private val context: Context) {
         private const val FOREGROUND_ADAPTIVE_SCALE = 1.02f
         private const val LEGACY_GLYPH_RATIO = 0.62f
         private const val WHITE_LUMINANCE_THRESHOLD = 0.85f
-        private const val MEMORY_CACHE_COUNT = 200
+        private const val MEMORY_CACHE_COUNT = 260
+
+        fun buildCacheKey(packageName: String, className: String, versionCode: Long): String =
+            "${packageName}_${className}_$versionCode"
+                .replace('/', '_')
+                .replace(':', '_')
     }
 
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val cacheDir = File(context.cacheDir, "squircles_v3").apply { mkdirs() }
     private val memoryCache = object : LruCache<String, ImageBitmap>(MEMORY_CACHE_COUNT) {}
     private val cardTintCache = LruCache<String, Color>(MEMORY_CACHE_COUNT)
@@ -48,41 +59,61 @@ class IconPackEngine(private val context: Context) {
 
     fun getCachedCardTint(packageName: String): Color? = cardTintCache.get(packageName)
 
+    /**
+     * Pre-warms in-memory LruCache off the main thread so ApplicationsGrid scrolling
+     * hits memory synchronously with zero decode jank.
+     */
+    suspend fun prewarmAll(
+        apps: List<MeeGoAppItem>,
+        infoResolver: (String) -> LauncherActivityInfo?,
+    ) = withContext(Dispatchers.Default) {
+        for (app in apps) {
+            val key = app.iconCacheKey.ifEmpty {
+                buildCacheKey(app.packageName, app.componentName.className, app.versionCode)
+            }
+            if (memoryCache.get(key) != null) continue
+            val info = infoResolver(app.id) ?: continue
+            runCatching { loadSquircleIcon(info, app.versionCode, key) }
+        }
+    }
+
     suspend fun loadSquircleIcon(
         activityInfo: LauncherActivityInfo,
         versionCode: Long,
+        precomputedKey: String = "",
     ): ImageBitmap = withContext(Dispatchers.Default) {
         val pkg = activityInfo.componentName.packageName
-        val cacheKey = "${pkg}_${activityInfo.componentName.className}_$versionCode"
-            .replace('/', '_')
-            .replace(':', '_')
+        val cacheKey = precomputedKey.ifEmpty {
+            buildCacheKey(pkg, activityInfo.componentName.className, versionCode)
+        }
 
         memoryCache.get(cacheKey)?.let { return@withContext it }
 
         val diskFile = File(cacheDir, "$cacheKey.png")
         if (diskFile.exists()) {
             BitmapFactory.decodeFile(diskFile.absolutePath)?.let { decoded ->
-                extractPaletteCardTint(pkg, decoded)
                 val img = decoded.asImageBitmap()
                 memoryCache.put(cacheKey, img)
+                schedulePaletteExtraction(pkg, decoded)
                 return@withContext img
             }
         }
 
         val rawDrawable = activityInfo.getBadgedIcon(0)
         val squircleBitmap = renderSquircleBitmap(rawDrawable)
-        extractPaletteCardTint(pkg, squircleBitmap)
+        val imageBitmap = squircleBitmap.asImageBitmap()
+        memoryCache.put(cacheKey, imageBitmap)
 
-        withContext(Dispatchers.IO) {
+        // Persist PNG & compute Palette asynchronously so UI scroll never stalls
+        backgroundScope.launch(Dispatchers.IO) {
             runCatching {
                 FileOutputStream(diskFile).use { out ->
                     squircleBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
                 }
             }
         }
+        schedulePaletteExtraction(pkg, squircleBitmap)
 
-        val imageBitmap = squircleBitmap.asImageBitmap()
-        memoryCache.put(cacheKey, imageBitmap)
         imageBitmap
     }
 
@@ -110,7 +141,14 @@ class IconPackEngine(private val context: Context) {
             drawable.foreground?.let { fg ->
                 val margin = ((ICON_SIZE_PX * (FOREGROUND_ADAPTIVE_SCALE - 1f)) / 2f).toInt()
                 if (replaceWithDarkPlate) {
-                    drawForegroundWithDropShadow(canvas, fg, -margin, -margin, ICON_SIZE_PX + margin, ICON_SIZE_PX + margin)
+                    drawForegroundWithDropShadow(
+                        canvas,
+                        fg,
+                        -margin,
+                        -margin,
+                        ICON_SIZE_PX + margin,
+                        ICON_SIZE_PX + margin,
+                    )
                 } else {
                     fg.setBounds(-margin, -margin, ICON_SIZE_PX + margin, ICON_SIZE_PX + margin)
                     fg.draw(canvas)
@@ -186,7 +224,6 @@ class IconPackEngine(private val context: Context) {
         drawable.setBounds(0, 0, w, h)
         drawable.draw(fgCanvas)
 
-        // Soft downward shadow (blur = 2dp, #59000000)
         val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             alpha = 0x59
             maskFilter = BlurMaskFilter(3.0f, BlurMaskFilter.Blur.NORMAL)
@@ -201,8 +238,9 @@ class IconPackEngine(private val context: Context) {
                 ),
             )
         }
-        canvas.drawBitmap(fgBitmap, left.toFloat(), top + 3.5f, shadowPaint)
+        canvas.drawBitmap(fgBitmap, left.toFloat(), top + 3.0f, shadowPaint)
         canvas.drawBitmap(fgBitmap, left.toFloat(), top.toFloat(), null)
+        fgBitmap.recycle()
     }
 
     private fun sampleDrawableLuminance(drawable: Drawable): Float {
@@ -227,6 +265,7 @@ class IconPackEngine(private val context: Context) {
                 }
             }
         }
+        bmp.recycle()
         return if (count == 0) 0f else lumSum / count
     }
 
@@ -242,6 +281,7 @@ class IconPackEngine(private val context: Context) {
             bmp.getPixel(2, sampleSize - 3),
             bmp.getPixel(sampleSize - 3, sampleSize - 3),
         )
+        bmp.recycle()
         val whiteCorners = corners.count { p ->
             val a = (p ushr 24) and 0xFF
             val r = ((p ushr 16) and 0xFF) / 255f
@@ -252,20 +292,24 @@ class IconPackEngine(private val context: Context) {
         return whiteCorners >= 3
     }
 
-    private fun extractPaletteCardTint(pkg: String, bmp: Bitmap) {
+    private fun schedulePaletteExtraction(pkg: String, bmp: Bitmap) {
         if (cardTintCache.get(pkg) != null) return
-        val palette = Palette.from(bmp).generate()
-        val rawRgb = palette.getDarkMutedColor(
-            palette.getDarkVibrantColor(
-                palette.getMutedColor(
-                    palette.getDominantColor(0xFF14181F.toInt()),
-                ),
-            ),
-        )
-        // Normalize into subtle dark AMOLED tint (e.g. #0E1F15 / #121822)
-        val r = (((rawRgb ushr 16) and 0xFF) / 255f * 0.24f).coerceIn(0.05f, 0.16f)
-        val g = (((rawRgb ushr 8) and 0xFF) / 255f * 0.24f).coerceIn(0.05f, 0.16f)
-        val b = ((rawRgb and 0xFF) / 255f * 0.24f).coerceIn(0.05f, 0.18f)
-        cardTintCache.put(pkg, Color(red = r, green = g, blue = b, alpha = 1f))
+        backgroundScope.launch {
+            if (cardTintCache.get(pkg) != null) return@launch
+            runCatching {
+                val palette = Palette.from(bmp).maximumColorCount(8).generate()
+                val rawRgb = palette.getDarkMutedColor(
+                    palette.getDarkVibrantColor(
+                        palette.getMutedColor(
+                            palette.getDominantColor(0xFF14181F.toInt()),
+                        ),
+                    ),
+                )
+                val r = (((rawRgb ushr 16) and 0xFF) / 255f * 0.24f).coerceIn(0.05f, 0.16f)
+                val g = (((rawRgb ushr 8) and 0xFF) / 255f * 0.24f).coerceIn(0.05f, 0.16f)
+                val b = ((rawRgb and 0xFF) / 255f * 0.24f).coerceIn(0.05f, 0.18f)
+                cardTintCache.put(pkg, Color(red = r, green = g, blue = b, alpha = 1f))
+            }
+        }
     }
 }

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
@@ -40,21 +41,28 @@ fun SquircleAppIcon(
     activityInfo: LauncherActivityInfo?,
     versionCode: Long,
     iconEngine: IconPackEngine,
+    precomputedKey: String = "",
     size: Dp = 64.dp,
     modifier: Modifier = Modifier,
 ) {
-    val cacheKey = if (activityInfo != null) {
-        "${activityInfo.componentName.packageName}_${activityInfo.componentName.className}_$versionCode"
-            .replace('/', '_')
-            .replace(':', '_')
-    } else {
-        ""
+    val cacheKey = precomputedKey.ifEmpty {
+        if (activityInfo != null) {
+            IconPackEngine.buildCacheKey(
+                activityInfo.componentName.packageName,
+                activityInfo.componentName.className,
+                versionCode,
+            )
+        } else {
+            ""
+        }
     }
 
-    val initial = if (cacheKey.isNotEmpty()) iconEngine.getCachedFromMemory(cacheKey) else null
+    val initial = remember(cacheKey) {
+        if (cacheKey.isNotEmpty()) iconEngine.getCachedFromMemory(cacheKey) else null
+    }
     val bitmap by produceState<ImageBitmap?>(initialValue = initial, key1 = cacheKey) {
         if (value == null && activityInfo != null) {
-            value = iconEngine.loadSquircleIcon(activityInfo, versionCode)
+            value = iconEngine.loadSquircleIcon(activityInfo, versionCode, cacheKey)
         }
     }
 

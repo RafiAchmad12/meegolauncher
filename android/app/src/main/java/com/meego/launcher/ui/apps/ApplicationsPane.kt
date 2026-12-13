@@ -1,19 +1,26 @@
 package com.meego.launcher.ui.apps
 
 import android.content.res.Configuration
+import android.graphics.Rect
 import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -55,6 +63,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.ImeAction
@@ -65,25 +75,27 @@ import androidx.compose.ui.unit.sp
 import com.meego.launcher.data.AppRepository
 import com.meego.launcher.domain.model.MeeGoAppItem
 import com.meego.launcher.engine.IconPackEngine
+import com.meego.launcher.ui.components.HarmattanGridScrollbar
 import com.meego.launcher.ui.components.SquircleAppIcon
 import com.meego.launcher.ui.components.SquircleShape
 import com.meego.launcher.ui.theme.MeeGoColors
 import com.meego.launcher.ui.theme.MeeGoTypography
+import kotlin.math.roundToInt
 
 /**
- * View 2: Applications Grid (Center / Default Pane) — Directive Task 6:
- * - Top breathing padding (contentPadding top = 12.dp, bottom = 28.dp, horizontal = 12.dp)
- * - Modifier.imePadding() so search results scroll cleanly above the keyboard
- * - KeyboardOptions(imeAction = ImeAction.Go) to launch top match on Enter
+ * View 2: Applications Grid (Center / Default Pane) — Milestone 1 Core Performance & Tactile Upgrade:
+ * - Zero idle infinite animation (wobble only allocates when rearrangeMode == true)
+ * - Tactile 0.91f press-scale via graphicsLayer + spatial makeClipRevealAnimation bounds
+ * - Razor-thin 2.dp fading right-edge Harmattan scrollbar
+ * - Pre-warmed IconPackEngine cache keys for zero-stutter 60/120Hz scrolling
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ApplicationsPane(
     apps: List<MeeGoAppItem>,
     unreadCounts: Map<String, Int>,
     appRepository: AppRepository,
     iconEngine: IconPackEngine,
-    onLaunchApp: (MeeGoAppItem) -> Unit,
+    onLaunchApp: (MeeGoAppItem, View?, Rect?) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val view = LocalView.current
@@ -133,17 +145,6 @@ fun ApplicationsPane(
             }
         }
     }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "wobble")
-    val wobbleAngle by infiniteTransition.animateFloat(
-        initialValue = -1.5f,
-        targetValue = 1.5f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(140, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "wobbleAngle",
-    )
 
     Column(
         modifier = Modifier
@@ -221,7 +222,7 @@ fun ApplicationsPane(
                                 filteredApps.firstOrNull()?.let { first ->
                                     searchQuery = ""
                                     searchVisible = false
-                                    onLaunchApp(first)
+                                    onLaunchApp(first, view, null)
                                 }
                             },
                         ),
@@ -243,146 +244,232 @@ fun ApplicationsPane(
             }
         }
 
-        LazyVerticalGrid(
-            state = gridState,
-            columns = GridCells.Fixed(columns),
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .nestedScroll(overscrollRevealConnection),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp, start = 12.dp, end = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+                .fillMaxWidth()
+                .weight(1f),
         ) {
-            if (searchQuery.isEmpty() && !rearrangeMode) {
-                item(key = "builtin_search", contentType = "builtin_tile") {
-                    BuiltinN9SquircleTile(
-                        label = "Search",
-                        glyph = "⌕",
-                        topColor = Color(0xFF262A30),
-                        bottomColor = Color(0xFF121417),
-                        onClick = { searchVisible = !searchVisible },
-                    )
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Fixed(columns),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(overscrollRevealConnection),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp, start = 12.dp, end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                if (searchQuery.isEmpty() && !rearrangeMode) {
+                    item(key = "builtin_search", contentType = "builtin_tile") {
+                        BuiltinN9SquircleTile(
+                            label = "Search",
+                            glyph = "⌕",
+                            topColor = Color(0xFF262A30),
+                            bottomColor = Color(0xFF121417),
+                            onClick = { searchVisible = !searchVisible },
+                        )
+                    }
+                    item(key = "builtin_harmattan", contentType = "builtin_tile") {
+                        BuiltinN9SquircleTile(
+                            label = "Settings",
+                            glyph = "⚙",
+                            topColor = Color(0xFF1A9FFF),
+                            bottomColor = Color(0xFF005B9E),
+                            onClick = onOpenSettings,
+                        )
+                    }
                 }
-                item(key = "builtin_harmattan", contentType = "builtin_tile") {
-                    BuiltinN9SquircleTile(
-                        label = "Settings",
-                        glyph = "⚙",
-                        topColor = Color(0xFF1A9FFF),
-                        bottomColor = Color(0xFF005B9E),
-                        onClick = onOpenSettings,
+
+                items(
+                    items = filteredApps,
+                    key = { it.id },
+                    contentType = { "app_tile" },
+                ) { app ->
+                    AppGridTile(
+                        app = app,
+                        unreadCount = unreadCounts[app.packageName] ?: 0,
+                        rearrangeMode = rearrangeMode,
+                        isSwapSelected = rearrangeMode && selectedToSwapId == app.id,
+                        appRepository = appRepository,
+                        iconEngine = iconEngine,
+                        onLaunch = { sourceBounds ->
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            onLaunchApp(app, view, sourceBounds)
+                        },
+                        onEnterRearrange = {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            rearrangeMode = true
+                            selectedToSwapId = app.id
+                        },
+                        onSwapTap = {
+                            val fromId = selectedToSwapId
+                            if (fromId == null) {
+                                selectedToSwapId = app.id
+                            } else if (fromId == app.id) {
+                                selectedToSwapId = null
+                            } else {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                appRepository.swapAppsOrder(fromId, app.id)
+                                selectedToSwapId = null
+                            }
+                        },
+                        onUninstall = {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            appRepository.uninstallApp(app.packageName)
+                        },
+                        modifier = Modifier.animateItem(),
                     )
                 }
             }
 
-            items(
-                items = filteredApps,
-                key = { it.id },
-                contentType = { "app_tile" },
-            ) { app ->
-                val activityInfo = remember(app.id) { appRepository.getActivityInfo(app.id) }
-                val isSwapSelected = rearrangeMode && selectedToSwapId == app.id
+            // Razor-thin 2.dp fading right-edge Harmattan scrollbar
+            HarmattanGridScrollbar(
+                state = gridState,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer {
-                            if (rearrangeMode) {
-                                rotationZ = wobbleAngle
-                                val s = if (isSwapSelected) 1.08f else 0.96f
-                                scaleX = s
-                                scaleY = s
-                            }
-                        }
-                        .combinedClickable(
-                            onClick = {
-                                if (rearrangeMode) {
-                                    val fromId = selectedToSwapId
-                                    if (fromId == null) {
-                                        selectedToSwapId = app.id
-                                    } else if (fromId == app.id) {
-                                        selectedToSwapId = null
-                                    } else {
-                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        appRepository.swapAppsOrder(fromId, app.id)
-                                        selectedToSwapId = null
-                                    }
-                                } else {
-                                    onLaunchApp(app)
-                                }
-                            },
-                            onLongClick = {
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                rearrangeMode = true
-                                selectedToSwapId = app.id
-                            },
-                        ),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box {
-                        SquircleAppIcon(
-                            activityInfo = activityInfo,
-                            versionCode = app.versionCode,
-                            iconEngine = iconEngine,
-                            size = 64.dp,
-                        )
-                        val unreadCount = unreadCounts[app.packageName] ?: 0
-                        if (unreadCount > 0 && !rearrangeMode) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .clip(RoundedCornerShape(99.dp))
-                                    .background(MeeGoColors.NokiaMeeGoBlue)
-                                    .border(1.dp, MeeGoColors.CanvasPureBlack, RoundedCornerShape(99.dp))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                BasicText(
-                                    text = if (unreadCount > 99) "99+" else unreadCount.toString(),
-                                    style = MeeGoTypography.BadgeDigit,
-                                )
-                            }
-                        } else if (app.pinned && !rearrangeMode) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(MeeGoColors.NokiaMeeGoBlue)
-                                    .border(1.dp, MeeGoColors.CanvasPureBlack, CircleShape),
-                            )
-                        }
-                        if (rearrangeMode && !app.isSystemApp) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .background(MeeGoColors.AlertCrimson)
-                                    .border(1.dp, MeeGoColors.CanvasPureBlack, CircleShape)
-                                    .clickable {
-                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        appRepository.uninstallApp(app.packageName)
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                BasicText(
-                                    text = "✕",
-                                    style = MeeGoTypography.AppLabel.copy(fontSize = 10.sp),
-                                )
-                            }
-                        }
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AppGridTile(
+    app: MeeGoAppItem,
+    unreadCount: Int,
+    rearrangeMode: Boolean,
+    isSwapSelected: Boolean,
+    appRepository: AppRepository,
+    iconEngine: IconPackEngine,
+    onLaunch: (Rect?) -> Unit,
+    onEnterRearrange: () -> Unit,
+    onSwapTap: () -> Unit,
+    onUninstall: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activityInfo = remember(app.id) { appRepository.getActivityInfo(app.id) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed && !rearrangeMode) 0.91f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessHigh),
+        label = "iconPressScale",
+    )
+    var iconBounds by remember { mutableStateOf<Rect?>(null) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (rearrangeMode) {
+                    Modifier.harmattanWobble(isSelected = isSwapSelected)
+                } else {
+                    Modifier.graphicsLayer {
+                        scaleX = pressScale
+                        scaleY = pressScale
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
+                },
+            )
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    if (rearrangeMode) onSwapTap() else onLaunch(iconBounds)
+                },
+                onLongClick = onEnterRearrange,
+            ),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier.onGloballyPositioned { coords ->
+                val b = coords.boundsInWindow()
+                iconBounds = Rect(
+                    b.left.roundToInt(),
+                    b.top.roundToInt(),
+                    b.right.roundToInt(),
+                    b.bottom.roundToInt(),
+                )
+            },
+        ) {
+            SquircleAppIcon(
+                activityInfo = activityInfo,
+                versionCode = app.versionCode,
+                iconEngine = iconEngine,
+                precomputedKey = app.iconCacheKey,
+                size = 64.dp,
+            )
+            if (unreadCount > 0 && !rearrangeMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(MeeGoColors.NokiaMeeGoBlue)
+                        .border(1.dp, MeeGoColors.CanvasPureBlack, RoundedCornerShape(99.dp))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     BasicText(
-                        text = app.label,
-                        style = MeeGoTypography.AppLabel.copy(textAlign = TextAlign.Center),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
+                        text = if (unreadCount > 99) "99+" else unreadCount.toString(),
+                        style = MeeGoTypography.BadgeDigit,
+                    )
+                }
+            } else if (app.pinned && !rearrangeMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(MeeGoColors.NokiaMeeGoBlue)
+                        .border(1.dp, MeeGoColors.CanvasPureBlack, CircleShape),
+                )
+            }
+            if (rearrangeMode && !app.isSystemApp) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(MeeGoColors.AlertCrimson)
+                        .border(1.dp, MeeGoColors.CanvasPureBlack, CircleShape)
+                        .clickable(onClick = onUninstall),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BasicText(
+                        text = "✕",
+                        style = MeeGoTypography.AppLabel.copy(fontSize = 10.sp),
                     )
                 }
             }
         }
+        Spacer(modifier = Modifier.height(6.dp))
+        BasicText(
+            text = app.label,
+            style = MeeGoTypography.AppLabel.copy(textAlign = TextAlign.Center),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Isolated wobble modifier so infinite animation ONLY allocates while rearrangeMode is true.
+ */
+private fun Modifier.harmattanWobble(isSelected: Boolean): Modifier = composed {
+    val transition = rememberInfiniteTransition(label = "wobble")
+    val angle by transition.animateFloat(
+        initialValue = -1.5f,
+        targetValue = 1.5f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(140, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "wobbleAngle",
+    )
+    graphicsLayer {
+        rotationZ = angle
+        val s = if (isSelected) 1.08f else 0.96f
+        scaleX = s
+        scaleY = s
     }
 }
 
@@ -407,10 +494,26 @@ private fun BuiltinN9SquircleTile(
     bottomColor: Color,
     onClick: () -> Unit,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.91f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessHigh),
+        label = "builtinPressScale",
+    )
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
