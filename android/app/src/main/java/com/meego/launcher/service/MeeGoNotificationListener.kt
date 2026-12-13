@@ -5,15 +5,22 @@ import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.Icon
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Build
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.meego.launcher.domain.model.MediaPlaybackState
 import com.meego.launcher.domain.model.MeeGoNotificationItem
+import com.meego.launcher.engine.IconPackEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,6 +31,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Module C: Live notification & media playback engine backed by NotificationListenerService.
+ * Extracts squircle app icons, sender avatars, and attached pictures (EXTRA_PICTURE).
  */
 class MeeGoNotificationListener : NotificationListenerService() {
 
@@ -43,6 +51,12 @@ class MeeGoNotificationListener : NotificationListenerService() {
         fun dismissNotification(key: String) {
             instance?.runCatching { cancelNotification(key) }
             _notifications.value = _notifications.value.filterNot { it.key == key }
+        }
+
+        fun clearAllNotifications() {
+            val keys = _notifications.value.map { it.key }
+            keys.forEach { key -> instance?.runCatching { cancelNotification(key) } }
+            _notifications.value = emptyList()
         }
 
         fun sendDirectReply(context: Context, key: String, text: String) {
@@ -82,6 +96,8 @@ class MeeGoNotificationListener : NotificationListenerService() {
     }
 
     private var mediaSessionManager: MediaSessionManager? = null
+    private lateinit var iconEngine: IconPackEngine
+    private val pkgSquircleCache = ConcurrentHashMap<String, Bitmap>()
     private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
 
     private val sessionListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
@@ -91,6 +107,11 @@ class MeeGoNotificationListener : NotificationListenerService() {
     private val mediaCallback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) = publishMediaState()
         override fun onMetadataChanged(metadata: MediaMetadata?) = publishMediaState()
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        iconEngine = IconPackEngine(applicationContext)
     }
 
     override fun onListenerConnected() {
@@ -108,13 +129,9 @@ class MeeGoNotificationListener : NotificationListenerService() {
         if (instance === this) instance = null
     }
 
-    override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        syncActiveNotifications()
-    }
+    override fun onNotificationPosted(sbn: StatusBarNotification?) = syncActiveNotifications()
 
-    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        syncActiveNotifications()
-    }
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) = syncActiveNotifications()
 
     private fun setupMediaSessionListener() {
         val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
@@ -180,10 +197,13 @@ class MeeGoNotificationListener : NotificationListenerService() {
             }
             .sortedByDescending { it.postTime }
             .mapNotNull { sbn ->
-                val extras = sbn.notification.extras
-                val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-                val text = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
-                    ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                val notification = sbn.notification
+                val extras = notification.extras
+
+                val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+                    ?: extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
+                    ?: ""
+                val text = extractNotificationBody(extras)
                 if (title.isBlank() && text.isBlank()) return@mapNotNull null
 
                 val appLabel = runCatching {
@@ -191,7 +211,11 @@ class MeeGoNotificationListener : NotificationListenerService() {
                     pm.getApplicationLabel(ai).toString()
                 }.getOrDefault(sbn.packageName)
 
-                val replyPair = extractReplyAction(sbn.notification)
+                val appIcon = resolvePackageSquircleIcon(sbn.packageName, notification)
+                val avatar = extractLargeIcon(notification, extras)
+                val picture = extractPicture(extras)
+
+                val replyPair = extractReplyAction(notification)
                 if (replyPair != null) {
                     replyActions[sbn.key] = replyPair
                 }
@@ -206,12 +230,98 @@ class MeeGoNotificationListener : NotificationListenerService() {
                     timeLabel = timeFormat.format(Date(sbn.postTime)),
                     isUnread = true,
                     canReply = replyPair != null,
-                    contentIntent = sbn.notification.contentIntent,
+                    contentIntent = notification.contentIntent,
+                    appIconBitmap = appIcon,
+                    avatarBitmap = avatar,
+                    pictureBitmap = picture,
                     replies = existingReplies[sbn.key].orEmpty(),
                 )
             }
 
         _notifications.value = items
+    }
+
+    private fun extractNotificationBody(extras: Bundle): String {
+        val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+        if (!lines.isNullOrEmpty()) {
+            return lines.takeLast(3).joinToString("\n") { it.toString() }
+        }
+        return extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+            ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+            ?: extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
+            ?: ""
+    }
+
+    private fun resolvePackageSquircleIcon(pkg: String, notification: Notification): Bitmap? {
+        pkgSquircleCache[pkg]?.let { return it }
+        val appDrawable = runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull()
+            ?: runCatching { notification.smallIcon?.loadDrawable(this) }.getOrNull()
+            ?: return null
+
+        val squircle = runCatching { iconEngine.renderSquircleBitmap(appDrawable) }.getOrNull()
+        if (squircle != null) {
+            pkgSquircleCache[pkg] = squircle
+        }
+        return squircle
+    }
+
+    private fun extractLargeIcon(notification: Notification, extras: Bundle): Bitmap? {
+        val iconBitmap = runCatching {
+            notification.getLargeIcon()?.loadDrawable(this)?.let { drawableToBitmap(it, 128) }
+        }.getOrNull()
+        if (iconBitmap != null) return iconBitmap
+
+        @Suppress("DEPRECATION")
+        val legacy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            extras.getParcelable(Notification.EXTRA_LARGE_ICON, Bitmap::class.java)
+                ?: extras.getParcelable(Notification.EXTRA_LARGE_ICON, Icon::class.java)
+                    ?.loadDrawable(this)?.let { drawableToBitmap(it, 128) }
+        } else {
+            extras.getParcelable(Notification.EXTRA_LARGE_ICON) as? Bitmap
+        }
+        return legacy
+    }
+
+    private fun extractPicture(extras: Bundle): Bitmap? {
+        @Suppress("DEPRECATION")
+        val rawBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            extras.getParcelable(Notification.EXTRA_PICTURE, Bitmap::class.java)
+        } else {
+            extras.getParcelable(Notification.EXTRA_PICTURE) as? Bitmap
+        }
+        if (rawBitmap != null) return downscaleIfNeeded(rawBitmap, 640)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val icon = extras.getParcelable(Notification.EXTRA_PICTURE_ICON, Icon::class.java)
+            val drawable = runCatching { icon?.loadDrawable(this) }.getOrNull()
+            if (drawable != null) return drawableToBitmap(drawable, 480)
+        }
+        return null
+    }
+
+    private fun drawableToBitmap(drawable: Drawable, maxSize: Int): Bitmap {
+        if (drawable is BitmapDrawable && drawable.bitmap != null) {
+            return downscaleIfNeeded(drawable.bitmap, maxSize)
+        }
+        val w = drawable.intrinsicWidth.takeIf { it > 0 } ?: maxSize
+        val h = drawable.intrinsicHeight.takeIf { it > 0 } ?: maxSize
+        val scale = minOf(1f, maxSize.toFloat() / maxOf(w, h))
+        val targetW = (w * scale).toInt().coerceAtLeast(1)
+        val targetH = (h * scale).toInt().coerceAtLeast(1)
+        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawable.setBounds(0, 0, targetW, targetH)
+        drawable.draw(canvas)
+        return bmp
+    }
+
+    private fun downscaleIfNeeded(source: Bitmap, maxDim: Int): Bitmap {
+        val longest = maxOf(source.width, source.height)
+        if (longest <= maxDim) return source
+        val ratio = maxDim.toFloat() / longest.toFloat()
+        val w = (source.width * ratio).toInt().coerceAtLeast(1)
+        val h = (source.height * ratio).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(source, w, h, true)
     }
 
     private fun extractReplyAction(notification: Notification): Pair<Notification.Action, RemoteInput>? {
