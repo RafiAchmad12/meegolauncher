@@ -54,9 +54,9 @@ class MeeGoNotificationListener : NotificationListenerService() {
         }
 
         fun clearAllNotifications() {
-            val keys = _notifications.value.map { it.key }
+            val keys = _notifications.value.filterNot { it.isOngoing }.map { it.key }
             keys.forEach { key -> instance?.runCatching { cancelNotification(key) } }
-            _notifications.value = emptyList()
+            _notifications.value = _notifications.value.filter { it.isOngoing }
         }
 
         fun sendDirectReply(context: Context, key: String, text: String) {
@@ -198,6 +198,9 @@ class MeeGoNotificationListener : NotificationListenerService() {
             .sortedByDescending { it.postTime }
             .mapNotNull { sbn ->
                 val notification = sbn.notification
+                val flags = notification.flags
+                val isOngoing = (flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
+                    (flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
                 val extras = notification.extras
 
                 val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
@@ -228,7 +231,8 @@ class MeeGoNotificationListener : NotificationListenerService() {
                     body = text,
                     postTimeMillis = sbn.postTime,
                     timeLabel = timeFormat.format(Date(sbn.postTime)),
-                    isUnread = true,
+                    isUnread = !isOngoing,
+                    isOngoing = isOngoing,
                     canReply = replyPair != null,
                     contentIntent = notification.contentIntent,
                     appIconBitmap = appIcon,

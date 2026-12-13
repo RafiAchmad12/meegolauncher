@@ -3,11 +3,11 @@ package com.meego.launcher.ui.events
 import android.content.Intent
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,10 +27,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -40,9 +43,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -62,8 +62,13 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * View 1: Events (Left Pane) matching Design Bible Section 5.3.
+ * View 1: Events (Left Pane) — Directive Task 5:
+ * - No giant duplicate clock; starts cleanly with "Today, [Day] [Date]".
+ * - Ongoing system notifications collapsed into a single-line toggleable strip.
+ * - Real notifications use 12dp corner radius, #121212 fill, 1dp #262626 hairline border,
+ *   and SwipeToDismissBox horizontal swipe-to-dismiss.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EventsPane(
     notifications: List<MeeGoNotificationItem>,
@@ -77,40 +82,41 @@ fun EventsPane(
     onSendReply: (String, String) -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     var now by remember { mutableStateOf(Date()) }
-    val clockFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
-    val dateFormat = remember { SimpleDateFormat("EEEE, d MMM", Locale.getDefault()) }
+    var ongoingExpanded by remember { mutableStateOf(false) }
+    val dateFormat = remember { SimpleDateFormat("EEEE d MMM", Locale.getDefault()) }
 
     LaunchedEffect(Unit) {
         while (true) {
             now = Date()
-            delay(15_000L)
+            delay(30_000L)
         }
     }
+
+    val ongoingNotifications = remember(notifications) { notifications.filter { it.isOngoing } }
+    val realNotifications = remember(notifications) { notifications.filterNot { it.isOngoing } }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(MeeGoColors.CanvasPureBlack),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Header Area: 56.sp Light clock + day & date
+        // Section Header: "Today, Sunday 13 Dec" (22.sp Light #FFFFFF)
         item(key = "events_header") {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onOpenSettings)
-                    .padding(bottom = 6.dp),
+                    .padding(bottom = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 BasicText(
-                    text = clockFormat.format(now),
-                    style = MeeGoTypography.ClockHero,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                BasicText(
-                    text = dateFormat.format(now),
-                    style = MeeGoTypography.NotificationBody.copy(color = MeeGoColors.InkSecondary),
+                    text = "Today, ${dateFormat.format(now)}",
+                    style = MeeGoTypography.SectionHeader,
                 )
             }
         }
@@ -128,7 +134,7 @@ fun EventsPane(
                         }
                     }
                     if (!accessibilityOverlayEnabled) {
-                        SetupPromptCard("Enable MeeGo Status Bar & Curtain") {
+                        SetupPromptCard("Enable MeeGo Status Bar Overlay") {
                             context.startActivity(
                                 Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -140,50 +146,132 @@ fun EventsPane(
             }
         }
 
-        // Conditional Media Controller Card (48.dp album art squircle)
+        // Collapsible single-line strip for FLAG_ONGOING_EVENT system noise (Charging, USB, DND)
+        if (ongoingNotifications.isNotEmpty()) {
+            item(key = "ongoing_strip") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MeeGoColors.CardDarkSurface)
+                        .border(1.dp, MeeGoColors.DividerHairline, RoundedCornerShape(12.dp))
+                        .clickable { ongoingExpanded = !ongoingExpanded }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val summary = ongoingNotifications.joinToString(" · ") { it.title }
+                        BasicText(
+                            text = "System (${ongoingNotifications.size}) · $summary",
+                            style = MeeGoTypography.CardBody,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        BasicText(
+                            text = if (ongoingExpanded) "▲" else "▼",
+                            style = MeeGoTypography.CardBody.copy(fontSize = 10.sp),
+                        )
+                    }
+
+                    AnimatedVisibility(visible = ongoingExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ongoingNotifications.forEach { sys ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            runCatching { sys.contentIntent?.send() }
+                                        }
+                                        .padding(vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    BasicText(
+                                        text = sys.title,
+                                        style = MeeGoTypography.AppLabel,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    BasicText(sys.timeLabel, style = MeeGoTypography.CardBody)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Conditional Media Controller Card
         if (mediaState != null) {
             item(key = "media_card") {
                 MediaControllerCard(mediaState)
             }
         }
 
-        // Chronological Notification Feed
-        if (notifications.isEmpty()) {
+        // Real Notifications Feed
+        if (realNotifications.isEmpty()) {
             item(key = "empty_events") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 32.dp),
+                        .padding(vertical = 36.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     BasicText(
-                        text = "No new events",
-                        style = MeeGoTypography.NotificationBody.copy(color = MeeGoColors.InkMuted),
+                        text = "No new notifications",
+                        style = MeeGoTypography.SectionHeader.copy(
+                            fontSize = 18.sp,
+                            color = MeeGoColors.InkMuted,
+                        ),
                     )
                 }
             }
         } else {
-            items(items = notifications, key = { it.key }) { item ->
-                NotificationCard(
-                    item = item,
-                    onLaunch = {
-                        val sent = runCatching {
-                            item.contentIntent?.send()
-                            item.contentIntent != null
-                        }.getOrDefault(false)
-                        if (!sent) appRepository.launchPackage(item.packageName)
+            items(items = realNotifications, key = { it.key }) { item ->
+                val dismissState = rememberSwipeToDismissBoxState(
+                    confirmValueChange = { value ->
+                        if (value == SwipeToDismissBoxValue.StartToEnd ||
+                            value == SwipeToDismissBoxValue.EndToStart
+                        ) {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            onDismissNotification(item.key)
+                            true
+                        } else {
+                            false
+                        }
                     },
-                    onDismiss = { onDismissNotification(item.key) },
-                    onReply = { text -> onSendReply(item.key, text) },
+                )
+
+                SwipeToDismissBox(
+                    state = dismissState,
+                    backgroundContent = { Box(modifier = Modifier.fillMaxSize()) },
+                    content = {
+                        NotificationCard(
+                            item = item,
+                            onLaunch = {
+                                val sent = runCatching {
+                                    item.contentIntent?.send()
+                                    item.contentIntent != null
+                                }.getOrDefault(false)
+                                if (!sent) appRepository.launchPackage(item.packageName)
+                            },
+                            onReply = { text -> onSendReply(item.key, text) },
+                        )
+                    },
                 )
             }
 
-            // Minimal #1F1F1F "Clear" pill button at the bottom of the feed (Section 5.3)
             item(key = "clear_all_footer") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 12.dp),
+                        .padding(top = 6.dp, bottom = 14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
@@ -207,11 +295,11 @@ private fun SetupPromptCard(label: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(MeeGoColors.CardDarkSurface)
-            .border(1.dp, MeeGoColors.NokiaMeeGoBlue, RoundedCornerShape(14.dp))
+            .border(1.dp, MeeGoColors.NokiaMeeGoBlue, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -225,9 +313,9 @@ private fun MediaControllerCard(mediaState: MediaPlaybackState) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(MeeGoColors.CardDarkSurface)
-            .border(1.dp, MeeGoColors.DividerHairline, RoundedCornerShape(14.dp))
+            .border(1.dp, MeeGoColors.DividerHairline, RoundedCornerShape(12.dp))
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -250,7 +338,7 @@ private fun MediaControllerCard(mediaState: MediaPlaybackState) {
                     .background(MeeGoColors.NokiaMeeGoBlue),
                 contentAlignment = Alignment.Center,
             ) {
-                BasicText("♪", style = MeeGoTypography.ViewHeaderTitle)
+                BasicText("♪", style = MeeGoTypography.SectionHeader)
             }
         }
 
@@ -264,7 +352,7 @@ private fun MediaControllerCard(mediaState: MediaPlaybackState) {
             if (mediaState.artist.isNotBlank()) {
                 BasicText(
                     text = mediaState.artist,
-                    style = MeeGoTypography.NotificationBody.copy(fontSize = 13.sp),
+                    style = MeeGoTypography.NotificationBody,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -299,50 +387,17 @@ private fun MonoControlBtn(symbol: String, active: Boolean = false, onClick: () 
 private fun NotificationCard(
     item: MeeGoNotificationItem,
     onLaunch: () -> Unit,
-    onDismiss: () -> Unit,
     onReply: (String) -> Unit,
 ) {
-    val view = LocalView.current
-    var dragX by remember(item.key) { mutableFloatStateOf(0f) }
     var showReplyBox by remember(item.key) { mutableStateOf(false) }
     var replyDraft by remember(item.key) { mutableStateOf("") }
-    val velocityTracker = remember { VelocityTracker() }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                translationX = dragX
-                alpha = (1f - (kotlin.math.abs(dragX) / 420f)).coerceIn(0.2f, 1f)
-            }
-            .pointerInput(item.key) {
-                detectHorizontalDragGestures(
-                    onDragStart = { velocityTracker.resetTracking() },
-                    onDragEnd = {
-                        val vx = velocityTracker.calculateVelocity().x
-                        if (kotlin.math.abs(dragX) > 180f ||
-                            (kotlin.math.abs(dragX) > 65f && kotlin.math.abs(vx) > 700f)
-                        ) {
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            onDismiss()
-                        } else {
-                            dragX = 0f
-                        }
-                    },
-                    onDragCancel = { dragX = 0f },
-                    onHorizontalDrag = { change, dragAmount ->
-                        val next = dragX + dragAmount
-                        if (kotlin.math.abs(next) > 10f) {
-                            change.consume()
-                            velocityTracker.addPosition(change.uptimeMillis, change.position)
-                            dragX = next
-                        }
-                    },
-                )
-            }
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(MeeGoColors.CardDarkSurface)
-            .border(1.dp, MeeGoColors.DividerHairline, RoundedCornerShape(14.dp))
+            .border(1.dp, MeeGoColors.DividerHairline, RoundedCornerShape(12.dp))
             .clickable(onClick = onLaunch)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -352,7 +407,6 @@ private fun NotificationCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            // Left: 40.dp App Squircle or Sender Avatar + App Badge
             Box(modifier = Modifier.size(42.dp)) {
                 val primaryBmp = item.avatarBitmap ?: item.appIconBitmap
                 if (primaryBmp != null) {
@@ -389,7 +443,6 @@ private fun NotificationCard(
                 }
             }
 
-            // Center: Bold 15.sp title + Regular 14.sp #999999 2-line preview
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -404,10 +457,7 @@ private fun NotificationCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    BasicText(
-                        text = item.timeLabel,
-                        style = MeeGoTypography.CardBody,
-                    )
+                    BasicText(text = item.timeLabel, style = MeeGoTypography.CardBody)
                 }
                 if (item.body.isNotBlank()) {
                     BasicText(
@@ -421,7 +471,6 @@ private fun NotificationCard(
             }
         }
 
-        // Attached Picture (EXTRA_PICTURE)
         item.pictureBitmap?.let { pic ->
             Image(
                 bitmap = pic.asImageBitmap(),
@@ -430,7 +479,7 @@ private fun NotificationCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 150.dp)
-                    .clip(RoundedCornerShape(10.dp)),
+                    .clip(RoundedCornerShape(8.dp)),
             )
         }
 

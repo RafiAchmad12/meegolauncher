@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -33,7 +34,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +45,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -51,6 +57,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,11 +71,10 @@ import com.meego.launcher.ui.theme.MeeGoColors
 import com.meego.launcher.ui.theme.MeeGoTypography
 
 /**
- * View 2: Applications Grid (Center / Default Pane) matching Design Bible Section 4.3 & 5.3.
- * - 4 columns portrait / 6 columns landscape
- * - 64.dp squircles, generous floating spacing, 12.sp Regular 1-line labels
- * - Overscroll pull-down search bar
- * - Authentic N9 wobble/rearrange mode with red X uninstall badge and tap-to-swap reordering
+ * View 2: Applications Grid (Center / Default Pane) — Directive Task 6:
+ * - Top breathing padding (contentPadding top = 12.dp, bottom = 28.dp, horizontal = 12.dp)
+ * - Modifier.imePadding() so search results scroll cleanly above the keyboard
+ * - KeyboardOptions(imeAction = ImeAction.Go) to launch top match on Enter
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -89,6 +95,13 @@ fun ApplicationsPane(
     var selectedToSwapId by remember { mutableStateOf<String?>(null) }
 
     val gridState = rememberLazyGridState()
+    val searchFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(searchVisible) {
+        if (searchVisible) {
+            searchFocusRequester.requestFocus()
+        }
+    }
 
     val overscrollRevealConnection = remember(gridState) {
         object : NestedScrollConnection {
@@ -134,9 +147,9 @@ fun ApplicationsPane(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MeeGoColors.CanvasPureBlack),
+            .background(MeeGoColors.CanvasPureBlack)
+            .imePadding(),
     ) {
-        // Rearrange / Wobble Mode Bar (visible only during long-press edit mode)
         AnimatedVisibility(visible = rearrangeMode) {
             val selectedApp = apps.firstOrNull { it.id == selectedToSwapId }
             Row(
@@ -176,12 +189,11 @@ fun ApplicationsPane(
             }
         }
 
-        // Hidden Pull-Down Search Bar
         AnimatedVisibility(visible = searchVisible) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(MeeGoColors.CardDarkSurface)
                     .border(1.dp, MeeGoColors.NokiaMeeGoBlue, RoundedCornerShape(12.dp))
@@ -202,7 +214,19 @@ fun ApplicationsPane(
                         singleLine = true,
                         textStyle = MeeGoTypography.NotificationBody.copy(color = MeeGoColors.InkPrimary),
                         cursorBrush = SolidColor(MeeGoColors.NokiaMeeGoBlue),
-                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(
+                            onGo = {
+                                filteredApps.firstOrNull()?.let { first ->
+                                    searchQuery = ""
+                                    searchVisible = false
+                                    onLaunchApp(first)
+                                }
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(searchFocusRequester),
                     )
                 }
                 BasicText(
@@ -224,7 +248,7 @@ fun ApplicationsPane(
             modifier = Modifier
                 .fillMaxSize()
                 .nestedScroll(overscrollRevealConnection),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp, start = 12.dp, end = 12.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
@@ -233,8 +257,8 @@ fun ApplicationsPane(
                     BuiltinN9SquircleTile(
                         label = "Search",
                         glyph = "⌕",
-                        topColor = Color(0xFF6B8594),
-                        bottomColor = Color(0xFF34444D),
+                        topColor = Color(0xFF262A30),
+                        bottomColor = Color(0xFF121417),
                         onClick = { searchVisible = !searchVisible },
                     )
                 }
@@ -377,12 +401,12 @@ private fun BuiltinN9SquircleTile(
                 .size(64.dp)
                 .clip(SquircleShape)
                 .background(Brush.verticalGradient(listOf(topColor, bottomColor)))
-                .border(1.dp, Color(0x40FFFFFF), SquircleShape),
+                .border(1.dp, Color(0x29FFFFFF), SquircleShape),
             contentAlignment = Alignment.Center,
         ) {
             BasicText(
                 text = glyph,
-                style = MeeGoTypography.ViewHeaderTitle.copy(
+                style = MeeGoTypography.SectionHeader.copy(
                     fontSize = 24.sp,
                     color = MeeGoColors.InkPrimary,
                 ),

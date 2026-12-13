@@ -4,7 +4,10 @@ import android.content.Context
 import android.content.pm.LauncherActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
@@ -15,34 +18,35 @@ import android.util.LruCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.palette.graphics.Palette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Module B: Off-thread N9 squircle icon masking and two-tier (memory + disk) caching engine.
- * Implements micro-tactile shading: vertical base lighting, #40FFFFFF top rim specular highlight,
- * and subtle downward symbol depth.
+ * Module B: Off-thread N9 squircle icon masking, white-background elimination, and Palette tint extraction.
  */
 class IconPackEngine(private val context: Context) {
 
     companion object {
         private const val ICON_SIZE_PX = 128
-        private const val FOREGROUND_SCALE = 1.15f
+        private const val FOREGROUND_ADAPTIVE_SCALE = 1.02f
+        private const val LEGACY_GLYPH_RATIO = 0.62f
+        private const val WHITE_LUMINANCE_THRESHOLD = 0.85f
         private const val MEMORY_CACHE_COUNT = 200
     }
 
-    private val cacheDir = File(context.cacheDir, "squircles_v2").apply { mkdirs() }
+    private val cacheDir = File(context.cacheDir, "squircles_v3").apply { mkdirs() }
     private val memoryCache = object : LruCache<String, ImageBitmap>(MEMORY_CACHE_COUNT) {}
-    private val accentColorCache = LruCache<String, Color>(MEMORY_CACHE_COUNT)
+    private val cardTintCache = LruCache<String, Color>(MEMORY_CACHE_COUNT)
 
     private val clipPath = SquirclePath.buildAndroidPath(ICON_SIZE_PX.toFloat(), inset = 1f)
     private val specularPath = SquirclePath.buildAndroidPath(ICON_SIZE_PX.toFloat(), inset = 1.5f)
 
     fun getCachedFromMemory(cacheKey: String): ImageBitmap? = memoryCache.get(cacheKey)
 
-    fun getCachedAccentColor(packageName: String): Color? = accentColorCache.get(packageName)
+    fun getCachedCardTint(packageName: String): Color? = cardTintCache.get(packageName)
 
     suspend fun loadSquircleIcon(
         activityInfo: LauncherActivityInfo,
@@ -58,7 +62,7 @@ class IconPackEngine(private val context: Context) {
         val diskFile = File(cacheDir, "$cacheKey.png")
         if (diskFile.exists()) {
             BitmapFactory.decodeFile(diskFile.absolutePath)?.let { decoded ->
-                cacheAccentColor(pkg, decoded)
+                extractPaletteCardTint(pkg, decoded)
                 val img = decoded.asImageBitmap()
                 memoryCache.put(cacheKey, img)
                 return@withContext img
@@ -67,7 +71,7 @@ class IconPackEngine(private val context: Context) {
 
         val rawDrawable = activityInfo.getBadgedIcon(0)
         val squircleBitmap = renderSquircleBitmap(rawDrawable)
-        cacheAccentColor(pkg, squircleBitmap)
+        extractPaletteCardTint(pkg, squircleBitmap)
 
         withContext(Dispatchers.IO) {
             runCatching {
@@ -90,66 +94,51 @@ class IconPackEngine(private val context: Context) {
         canvas.clipPath(clipPath)
 
         if (drawable is AdaptiveIconDrawable) {
-            drawable.background?.let { bg ->
-                bg.setBounds(0, 0, ICON_SIZE_PX, ICON_SIZE_PX)
-                bg.draw(canvas)
+            val bgLuminance = drawable.background?.let { sampleDrawableLuminance(it) } ?: 0f
+            val bgTransparent = drawable.background == null
+            val replaceWithDarkPlate = bgTransparent || bgLuminance > WHITE_LUMINANCE_THRESHOLD
+
+            if (replaceWithDarkPlate) {
+                drawHarmattanDarkPlate(canvas)
+            } else {
+                drawable.background?.let { bg ->
+                    bg.setBounds(0, 0, ICON_SIZE_PX, ICON_SIZE_PX)
+                    bg.draw(canvas)
+                }
             }
+
             drawable.foreground?.let { fg ->
-                val margin = ((ICON_SIZE_PX * (FOREGROUND_SCALE - 1f)) / 2f).toInt()
-                fg.setBounds(-margin, -margin, ICON_SIZE_PX + margin, ICON_SIZE_PX + margin)
-                fg.draw(canvas)
+                val margin = ((ICON_SIZE_PX * (FOREGROUND_ADAPTIVE_SCALE - 1f)) / 2f).toInt()
+                if (replaceWithDarkPlate) {
+                    drawForegroundWithDropShadow(canvas, fg, -margin, -margin, ICON_SIZE_PX + margin, ICON_SIZE_PX + margin)
+                } else {
+                    fg.setBounds(-margin, -margin, ICON_SIZE_PX + margin, ICON_SIZE_PX + margin)
+                    fg.draw(canvas)
+                }
             }
         } else {
-            // Subtle vertical polycarbonate gradient base (10% lighter top, 10% darker bottom)
-            val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(
-                    0f,
-                    0f,
-                    0f,
-                    ICON_SIZE_PX.toFloat(),
-                    0xFF262626.toInt(),
-                    0xFF101010.toInt(),
-                    Shader.TileMode.CLAMP,
+            val legacyWhiteBg = isWhiteFilledLegacyIcon(drawable)
+            if (legacyWhiteBg || drawable !is BitmapDrawable) {
+                drawHarmattanDarkPlate(canvas)
+                val inset = ((ICON_SIZE_PX * (1f - LEGACY_GLYPH_RATIO)) / 2f).toInt()
+                drawForegroundWithDropShadow(
+                    canvas,
+                    drawable,
+                    inset,
+                    inset,
+                    ICON_SIZE_PX - inset,
+                    ICON_SIZE_PX - inset,
                 )
-            }
-            canvas.drawRect(0f, 0f, ICON_SIZE_PX.toFloat(), ICON_SIZE_PX.toFloat(), basePaint)
-
-            if (drawable is BitmapDrawable && drawable.bitmap != null) {
+            } else {
+                drawHarmattanDarkPlate(canvas)
                 drawable.setBounds(0, 0, ICON_SIZE_PX, ICON_SIZE_PX)
                 drawable.draw(canvas)
-            } else {
-                // Centered symbol occupying ~62% of squircle width with subtle downward shadow
-                val inset = (ICON_SIZE_PX * 0.19f).toInt()
-                canvas.save()
-                canvas.translate(0f, 2f)
-                drawable.alpha = 77 // ~30% downward shadow
-                drawable.setBounds(inset, inset, ICON_SIZE_PX - inset, ICON_SIZE_PX - inset)
-                drawable.draw(canvas)
-                canvas.restore()
-
-                drawable.alpha = 255
-                drawable.setBounds(inset, inset, ICON_SIZE_PX - inset, ICON_SIZE_PX - inset)
-                drawable.draw(canvas)
             }
         }
-
-        // Subtle micro-tactile vertical sheen across the polycarbonate surface
-        val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f,
-                0f,
-                0f,
-                ICON_SIZE_PX.toFloat(),
-                0x1AFFFFFF,
-                0x1A000000,
-                Shader.TileMode.CLAMP,
-            )
-        }
-        canvas.drawRect(0f, 0f, ICON_SIZE_PX.toFloat(), ICON_SIZE_PX.toFloat(), sheenPaint)
 
         canvas.restoreToCount(saveCount)
 
-        // Top rim specular highlight: #40FFFFFF fading to #00FFFFFF halfway down
+        // 1px inner top-edge specular rim (#FFFFFF at 16% alpha -> 0% alpha)
         val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 2f
@@ -157,8 +146,8 @@ class IconPackEngine(private val context: Context) {
                 0f,
                 0f,
                 0f,
-                ICON_SIZE_PX * 0.50f,
-                0x40FFFFFF,
+                ICON_SIZE_PX * 0.45f,
+                0x29FFFFFF,
                 0x00FFFFFF,
                 Shader.TileMode.CLAMP,
             )
@@ -167,39 +156,116 @@ class IconPackEngine(private val context: Context) {
         return output
     }
 
-    private fun cacheAccentColor(pkg: String, bmp: Bitmap) {
-        if (accentColorCache.get(pkg) != null) return
-        var rSum = 0L
-        var gSum = 0L
-        var bSum = 0L
-        var count = 0L
-        val step = 12
-        for (y in 20 until ICON_SIZE_PX - 20 step step) {
-            for (x in 20 until ICON_SIZE_PX - 20 step step) {
-                val pixel = bmp.getPixel(x, y)
-                val a = (pixel ushr 24) and 0xFF
-                val r = (pixel ushr 16) and 0xFF
-                val g = (pixel ushr 8) and 0xFF
-                val b = pixel and 0xFF
-                // Favor saturated/non-black pixels for mini header tinting
-                if (a > 200 && (r + g + b) > 75 && (r + g + b) < 700) {
-                    rSum += r
-                    gSum += g
-                    bSum += b
+    private fun drawHarmattanDarkPlate(canvas: Canvas) {
+        val platePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f,
+                0f,
+                0f,
+                ICON_SIZE_PX.toFloat(),
+                0xFF262A30.toInt(),
+                0xFF121417.toInt(),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, ICON_SIZE_PX.toFloat(), ICON_SIZE_PX.toFloat(), platePaint)
+    }
+
+    private fun drawForegroundWithDropShadow(
+        canvas: Canvas,
+        drawable: Drawable,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+    ) {
+        val w = (right - left).coerceAtLeast(1)
+        val h = (bottom - top).coerceAtLeast(1)
+        val fgBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val fgCanvas = Canvas(fgBitmap)
+        drawable.setBounds(0, 0, w, h)
+        drawable.draw(fgCanvas)
+
+        // Soft 2dp (~3.5px) drop shadow at 35% alpha
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            alpha = (255 * 0.35f).toInt()
+            maskFilter = BlurMaskFilter(3.5f, BlurMaskFilter.Blur.NORMAL)
+            colorFilter = ColorMatrixColorFilter(
+                ColorMatrix(
+                    floatArrayOf(
+                        0f, 0f, 0f, 0f, 0f,
+                        0f, 0f, 0f, 0f, 0f,
+                        0f, 0f, 0f, 0f, 0f,
+                        0f, 0f, 0f, 1f, 0f,
+                    ),
+                ),
+            )
+        }
+        canvas.drawBitmap(fgBitmap, left.toFloat(), top + 3.5f, shadowPaint)
+        canvas.drawBitmap(fgBitmap, left.toFloat(), top.toFloat(), null)
+    }
+
+    private fun sampleDrawableLuminance(drawable: Drawable): Float {
+        val sampleSize = 32
+        val bmp = Bitmap.createBitmap(sampleSize, sampleSize, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        drawable.setBounds(0, 0, sampleSize, sampleSize)
+        drawable.draw(c)
+
+        var lumSum = 0f
+        var count = 0
+        for (y in 4 until sampleSize - 4 step 4) {
+            for (x in 4 until sampleSize - 4 step 4) {
+                val p = bmp.getPixel(x, y)
+                val a = (p ushr 24) and 0xFF
+                if (a > 128) {
+                    val r = ((p ushr 16) and 0xFF) / 255f
+                    val g = ((p ushr 8) and 0xFF) / 255f
+                    val b = (p and 0xFF) / 255f
+                    lumSum += (0.299f * r + 0.587f * g + 0.114f * b)
                     count++
                 }
             }
         }
-        val color = if (count > 0) {
-            Color(
-                red = ((rSum / count) / 255f).coerceIn(0.08f, 0.72f),
-                green = ((gSum / count) / 255f).coerceIn(0.08f, 0.72f),
-                blue = ((bSum / count) / 255f).coerceIn(0.08f, 0.72f),
-                alpha = 1f,
-            )
-        } else {
-            Color(0xFF1F1F1F)
+        return if (count == 0) 0f else lumSum / count
+    }
+
+    private fun isWhiteFilledLegacyIcon(drawable: Drawable): Boolean {
+        val sampleSize = 32
+        val bmp = Bitmap.createBitmap(sampleSize, sampleSize, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        drawable.setBounds(0, 0, sampleSize, sampleSize)
+        drawable.draw(c)
+        val corners = listOf(
+            bmp.getPixel(2, 2),
+            bmp.getPixel(sampleSize - 3, 2),
+            bmp.getPixel(2, sampleSize - 3),
+            bmp.getPixel(sampleSize - 3, sampleSize - 3),
+        )
+        val whiteCorners = corners.count { p ->
+            val a = (p ushr 24) and 0xFF
+            val r = ((p ushr 16) and 0xFF) / 255f
+            val g = ((p ushr 8) and 0xFF) / 255f
+            val b = (p and 0xFF) / 255f
+            a > 200 && (0.299f * r + 0.587f * g + 0.114f * b) > WHITE_LUMINANCE_THRESHOLD
         }
-        accentColorCache.put(pkg, color)
+        return whiteCorners >= 3
+    }
+
+    private fun extractPaletteCardTint(pkg: String, bmp: Bitmap) {
+        if (cardTintCache.get(pkg) != null) return
+        val palette = Palette.from(bmp).generate()
+        val rawRgb = palette.getDarkMutedColor(
+            palette.getDarkVibrantColor(
+                palette.getMutedColor(
+                    palette.getDominantColor(0xFF14181F.toInt()),
+                ),
+            ),
+        )
+        // Normalize into subtle dark AMOLED tint (e.g. #0E1F15 / #121822)
+        val r = (((rawRgb ushr 16) and 0xFF) / 255f * 0.24f).coerceIn(0.05f, 0.16f)
+        val g = (((rawRgb ushr 8) and 0xFF) / 255f * 0.24f).coerceIn(0.05f, 0.16f)
+        val b = ((rawRgb and 0xFF) / 255f * 0.24f).coerceIn(0.05f, 0.18f)
+        cardTintCache.put(pkg, Color(red = r, green = g, blue = b, alpha = 1f))
     }
 }
