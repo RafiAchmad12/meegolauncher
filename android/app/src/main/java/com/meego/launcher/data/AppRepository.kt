@@ -114,7 +114,7 @@ class AppRepository(
         }
     }
 
-    fun swapAppsOrder(fromId: String, toId: String) {
+    fun moveApp(fromId: String, toId: String) {
         val list = _apps.value.toMutableList()
         val fromIdx = list.indexOfFirst { it.id == fromId }
         val toIdx = list.indexOfFirst { it.id == toId }
@@ -122,8 +122,13 @@ class AppRepository(
         val moved = list.removeAt(fromIdx)
         list.add(toIdx, moved)
         _apps.value = list
-        prefs.edit().putString("custom_app_order", list.joinToString("|") { it.id }).apply()
+        val serialized = list.joinToString("|") { it.id }
+        scope.launch(Dispatchers.IO) {
+            prefs.edit().putString("custom_app_order", serialized).apply()
+        }
     }
+
+    fun swapAppsOrder(fromId: String, toId: String) = moveApp(fromId, toId)
 
     fun refreshOpenTasks() {
         scope.launch(Dispatchers.IO) {
