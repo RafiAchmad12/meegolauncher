@@ -13,17 +13,18 @@ import androidx.compose.ui.unit.sp
 import com.meego.launcher.R
 
 /**
- * Nokia N9 MeeGo 1.2 Harmattan AMOLED Design Tokens & Ubuntu (Nokia Pure match) Typography.
+ * Nokia N9 MeeGo 1.2 Harmattan (Blanco theme) AMOLED Design Tokens & Ubuntu (Nokia Pure match) Typography.
  */
 object MeeGoColors {
     val CanvasPureBlack = Color(0xFF000000)
-    val StatusMenuSurface = Color(0xFF0D0D0D)
+    val StatusMenuSurface = Color(0xF20A0A0A)
     val CardDarkSurface = Color(0xFF121212)
-    val CardElevated = Color(0xFF1F1F1F)
+    val CardElevated = Color(0xFF1C1C1C)
     val DividerHairline = Color(0xFF262626)
 
     val NokiaMeeGoBlue = Color(0xFF0072C6)
     val MeeGoCyanGlow = Color(0xFF1A9FFF)
+    val PresenceAvailableGreen = Color(0xFF4EA81E)
     val AlertCrimson = Color(0xFFD92B2B)
 
     val InkPrimary = Color(0xFFFFFFFF)
@@ -42,7 +43,10 @@ object MeeGoColors {
 }
 
 object MeeGoMotion {
-    val HarmattanEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+    // Decoded from libmeegotouchcore.so (overshotbezier & decelerate)
+    val MeeGoOvershootEasing = CubicBezierEasing(0.18f, 0.89f, 0.32f, 1.03f)
+    val MeeGoDecelerateEasing = CubicBezierEasing(0.20f, 0.00f, 0.00f, 1.00f)
+    val HarmattanEasing = MeeGoDecelerateEasing
 
     fun <T> harmattanSpring() = spring<T>(
         dampingRatio = 0.92f,
@@ -61,9 +65,10 @@ object MeeGoTypography {
     val ClockGlance = TextStyle(
         fontFamily = UbuntuHarmattan,
         fontWeight = FontWeight.Light,
-        fontSize = 64.sp,
-        lineHeight = 66.sp,
+        fontSize = 60.sp,
+        lineHeight = 62.sp,
         letterSpacing = (-0.015).sp,
+        fontFeatureSettings = "tnum",
         color = MeeGoColors.InkPrimary,
     )
 
@@ -80,7 +85,7 @@ object MeeGoTypography {
 
     val NotificationTitle = TextStyle(
         fontFamily = UbuntuHarmattan,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.Bold,
         fontSize = 14.sp,
         lineHeight = 18.sp,
         color = MeeGoColors.InkPrimary,
@@ -99,6 +104,7 @@ object MeeGoTypography {
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,
+        fontFeatureSettings = "tnum",
         color = MeeGoColors.InkSecondary,
     )
 
@@ -115,6 +121,16 @@ object MeeGoTypography {
         fontWeight = FontWeight.Bold,
         fontSize = 13.sp,
         lineHeight = 15.sp,
+        fontFeatureSettings = "tnum",
+        color = MeeGoColors.InkPrimary,
+    )
+
+    val BadgeDigit = TextStyle(
+        fontFamily = UbuntuHarmattan,
+        fontWeight = FontWeight.Bold,
+        fontSize = 11.sp,
+        lineHeight = 12.sp,
+        fontFeatureSettings = "tnum",
         color = MeeGoColors.InkPrimary,
     )
 

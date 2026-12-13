@@ -138,7 +138,7 @@ class IconPackEngine(private val context: Context) {
 
         canvas.restoreToCount(saveCount)
 
-        // 1px inner top-edge specular rim (#FFFFFF at 16% alpha -> 0% alpha)
+        // 1px inner top-edge specular rim (#FFFFFF at 18% alpha -> 0% alpha)
         val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 2f
@@ -147,7 +147,7 @@ class IconPackEngine(private val context: Context) {
                 0f,
                 0f,
                 ICON_SIZE_PX * 0.45f,
-                0x29FFFFFF,
+                0x2EFFFFFF,
                 0x00FFFFFF,
                 Shader.TileMode.CLAMP,
             )
@@ -186,10 +186,10 @@ class IconPackEngine(private val context: Context) {
         drawable.setBounds(0, 0, w, h)
         drawable.draw(fgCanvas)
 
-        // Soft 2dp (~3.5px) drop shadow at 35% alpha
+        // Soft downward shadow (blur = 2dp, #59000000)
         val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            alpha = (255 * 0.35f).toInt()
-            maskFilter = BlurMaskFilter(3.5f, BlurMaskFilter.Blur.NORMAL)
+            alpha = 0x59
+            maskFilter = BlurMaskFilter(3.0f, BlurMaskFilter.Blur.NORMAL)
             colorFilter = ColorMatrixColorFilter(
                 ColorMatrix(
                     floatArrayOf(

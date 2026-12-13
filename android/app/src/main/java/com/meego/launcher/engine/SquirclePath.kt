@@ -9,11 +9,11 @@ import kotlin.math.sign
 import kotlin.math.sin
 
 /**
- * Generates Nokia N9 continuous superellipse squircle paths:
- * |x/a|^n + |y/b|^n = 1, where n = 4.2.
+ * Generates Nokia N9 PR1.3 continuous superellipse squircle paths:
+ * |x/a|^n + |y/b|^n = 1, where n = 4.15.
  */
 object SquirclePath {
-    const val DEFAULT_EXPONENT = 4.2
+    const val DEFAULT_EXPONENT = 4.15
 
     fun samplePoints(
         size: Float,

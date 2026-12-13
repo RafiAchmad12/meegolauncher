@@ -2,6 +2,7 @@ package com.meego.launcher.ui.components
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -191,11 +192,11 @@ fun HarmattanStatusMenuOverlay(
         visible = visible,
         enter = slideInVertically(
             initialOffsetY = { -it },
-            animationSpec = MeeGoMotion.harmattanSpring(),
+            animationSpec = tween(260, easing = MeeGoMotion.MeeGoOvershootEasing),
         ),
         exit = slideOutVertically(
             targetOffsetY = { -it },
-            animationSpec = MeeGoMotion.harmattanSpring(),
+            animationSpec = tween(200, easing = MeeGoMotion.MeeGoDecelerateEasing),
         ),
         modifier = modifier
             .zIndex(9.5f)
