@@ -1,0 +1,25 @@
+# OS & Editor
+.DS_Store
+.idea/
+*.iml
+.vscode/
+
+# Node / React Web Prototype
+web/node_modules/
+web/dist/
+web/.vite/
+*.local
+
+# Android / Gradle / Kotlin
+android/.gradle/
+android/build/
+android/*/build/
+android/local.properties
+android/.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+captures/
+.navigation/
+output.json
