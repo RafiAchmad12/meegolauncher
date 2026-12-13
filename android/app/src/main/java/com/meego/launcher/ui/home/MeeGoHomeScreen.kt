@@ -14,13 +14,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -45,7 +46,6 @@ import com.meego.launcher.ui.events.EventsPane
 import com.meego.launcher.ui.settings.HarmattanSettingsDialog
 import com.meego.launcher.ui.switcher.OpenAppsPane
 import com.meego.launcher.ui.theme.MeeGoColors
-import com.meego.launcher.ui.theme.MeeGoTypography
 import kotlinx.coroutines.launch
 
 @Composable
@@ -79,7 +79,6 @@ fun MeeGoHomeScreen(
     val mediaState by MeeGoNotificationListener.mediaState.collectAsState()
     val overlayHeightPx by MeeGoSystemOverlayService.overlayHeightPx.collectAsState()
 
-    // Guarantee content NEVER slides underneath MeeGoSystemOverlayService or the camera cutout
     val systemTopDp = WindowInsets.statusBars.union(WindowInsets.displayCutout)
         .asPaddingValues()
         .calculateTopPadding()
@@ -105,12 +104,14 @@ fun MeeGoHomeScreen(
                     notifications = notifications,
                     mediaState = mediaState,
                     appRepository = appRepository,
-                    iconEngine = iconEngine,
                     notificationAccessEnabled = notificationAccessEnabled,
                     accessibilityOverlayEnabled = accessibilityOverlayEnabled,
                     onOpenSettings = { settingsOpen = true },
                     onDismissNotification = { key ->
                         MeeGoNotificationListener.dismissNotification(key)
+                    },
+                    onClearAll = {
+                        MeeGoNotificationListener.clearAllNotifications()
                     },
                     onSendReply = { key, text ->
                         MeeGoNotificationListener.sendDirectReply(context, key, text)
@@ -132,52 +133,34 @@ fun MeeGoHomeScreen(
                     usageAccessGranted = usageAccessGranted,
                     onFocusTask = { task -> appRepository.launchPackage(task.packageName) },
                     onDismissTask = { taskId -> appRepository.dismissTask(taskId) },
-                    onClearAll = { appRepository.clearAllTasks() },
                 )
             }
         }
 
-        // Bottom Harmattan Carousel Indicator & Pane Strip
-        Column(
+        // Ultra-minimal Nokia N9 bottom indicator (zero text tabs)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MeeGoColors.BackgroundPrimary)
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+                .padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                repeat(3) { idx ->
-                    val active = pagerState.currentPage == idx
+            repeat(3) { idx ->
+                val active = pagerState.currentPage == idx
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 5.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .clickable { scope.launch { pagerState.animateScrollToPage(idx) } }
+                        .padding(3.dp),
+                ) {
                     Box(
                         modifier = Modifier
-                            .padding(horizontal = 4.dp)
-                            .width(if (active) 20.dp else 6.dp)
+                            .width(if (active) 16.dp else 5.dp)
                             .height(3.dp)
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(if (active) MeeGoColors.AccentBlue else Color(0xFF2B2B2B)),
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                listOf("Events", "Applications", "Open Apps").forEachIndexed { idx, label ->
-                    val active = pagerState.currentPage == idx
-                    BasicText(
-                        text = label,
-                        style = MeeGoTypography.AppLabel.copy(
-                            color = if (active) MeeGoColors.AccentBlue else MeeGoColors.TextMuted,
-                        ),
-                        modifier = Modifier
-                            .clickable { scope.launch { pagerState.animateScrollToPage(idx) } }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .clip(CircleShape)
+                            .background(if (active) MeeGoColors.AccentBlue else Color(0xFF282828)),
                     )
                 }
             }

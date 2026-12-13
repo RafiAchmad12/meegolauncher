@@ -34,6 +34,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -51,8 +53,9 @@ import com.meego.launcher.ui.theme.MeeGoColors
 import com.meego.launcher.ui.theme.MeeGoTypography
 
 /**
- * Pane 1: Continuous 4-column scrolling squircle grid (zero pagination dots).
- * Search is triggered via the header pill or mid-grid overscroll, avoiding One UI top-bar clashes.
+ * Pane 1: True Nokia N9 Applications Grid.
+ * Zero web headers or buttons—just 4 columns of squircle icons + labels on pure #000000.
+ * Includes built-in N9 "Search" and "Harmattan" squircles + mid-grid overscroll search.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -69,6 +72,7 @@ fun ApplicationsPane(
 
     val gridState = rememberLazyGridState()
 
+    // Pull down anywhere inside the grid when at top to toggle Search (never touches One UI bar)
     val overscrollRevealConnection = remember(gridState) {
         object : NestedScrollConnection {
             override fun onPostScroll(
@@ -79,7 +83,7 @@ fun ApplicationsPane(
                 if (source == NestedScrollSource.UserInput &&
                     gridState.firstVisibleItemIndex == 0 &&
                     gridState.firstVisibleItemScrollOffset == 0 &&
-                    available.y > 28f
+                    available.y > 32f
                 ) {
                     searchVisible = true
                 }
@@ -105,96 +109,55 @@ fun ApplicationsPane(
             .background(MeeGoColors.BackgroundPrimary),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Crisp N9 Header Row cleanly below the Status Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                BasicText("Applications", style = MeeGoTypography.PaneTitle)
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(
-                                if (searchVisible) MeeGoColors.AccentBlue else MeeGoColors.SurfaceCard,
-                            )
-                            .border(
-                                1.dp,
-                                if (searchVisible) MeeGoColors.AccentBlue else MeeGoColors.BorderCard,
-                                RoundedCornerShape(99.dp),
-                            )
-                            .clickable {
-                                if (searchVisible) {
-                                    searchQuery = ""
-                                    searchVisible = false
-                                } else {
-                                    searchVisible = true
-                                }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        BasicText(
-                            text = if (searchVisible) "Close" else "⌕ Search",
-                            style = MeeGoTypography.AppLabel,
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(MeeGoColors.SurfaceCard)
-                            .border(1.dp, MeeGoColors.BorderCard, RoundedCornerShape(99.dp))
-                            .clickable(onClick = onOpenSettings)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        BasicText("⚙", style = MeeGoTypography.AppLabel)
-                    }
-                }
-            }
-
-            // Expandable Search Pill
+            // Minimal N9 inline search strip (hidden by default; shown on Search icon or grid pull)
             AnimatedVisibility(visible = searchVisible) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(MeeGoColors.SurfaceCard)
-                        .border(1.dp, MeeGoColors.AccentBlue, RoundedCornerShape(99.dp))
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = 18.dp, vertical = 8.dp),
                 ) {
-                    BasicText("⌕", style = MeeGoTypography.CardBody.copy(fontSize = 15.sp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (searchQuery.isEmpty()) {
-                            BasicText("Search applications...", style = MeeGoTypography.CardBody)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                BasicText(
+                                    text = "Type to search apps...",
+                                    style = MeeGoTypography.PaneTitle.copy(
+                                        fontSize = 16.sp,
+                                        color = Color(0xFF666666),
+                                    ),
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = MeeGoTypography.PaneTitle.copy(fontSize = 16.sp),
+                                cursorBrush = SolidColor(MeeGoColors.AccentBlue),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            textStyle = MeeGoTypography.CardTitle.copy(fontSize = 13.sp),
-                            cursorBrush = SolidColor(MeeGoColors.AccentBlue),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (searchQuery.isNotEmpty()) {
                         BasicText(
                             text = "✕",
-                            style = MeeGoTypography.CardBody,
+                            style = MeeGoTypography.CardBody.copy(fontSize = 15.sp),
                             modifier = Modifier
-                                .clickable { searchQuery = "" }
-                                .padding(horizontal = 4.dp),
+                                .clickable {
+                                    searchQuery = ""
+                                    searchVisible = false
+                                }
+                                .padding(6.dp),
                         )
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(MeeGoColors.AccentBlue),
+                    )
                 }
             }
 
@@ -204,10 +167,30 @@ fun ApplicationsPane(
                 modifier = Modifier
                     .fillMaxSize()
                     .nestedScroll(overscrollRevealConnection),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                // Iconic N9 built-in Search squircle (matches real Nokia N9 grid without web buttons)
+                if (searchQuery.isEmpty()) {
+                    item(key = "builtin_search", contentType = "builtin_tile") {
+                        BuiltinSquircleTile(
+                            label = "Search",
+                            glyph = "⌕",
+                            colors = listOf(Color(0xFF607D8B), Color(0xFF2E3D45)),
+                            onClick = { searchVisible = !searchVisible },
+                        )
+                    }
+                    item(key = "builtin_harmattan", contentType = "builtin_tile") {
+                        BuiltinSquircleTile(
+                            label = "Harmattan",
+                            glyph = "N9",
+                            colors = listOf(Color(0xFF0088E8), Color(0xFF004B87)),
+                            onClick = onOpenSettings,
+                        )
+                    }
+                }
+
                 items(
                     items = filteredApps,
                     key = { it.id },
@@ -261,9 +244,9 @@ fun ApplicationsPane(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(MeeGoColors.SurfaceCard)
-                        .border(1.dp, MeeGoColors.BorderCard, RoundedCornerShape(16.dp))
+                        .border(1.dp, MeeGoColors.BorderCard, RoundedCornerShape(14.dp))
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -296,6 +279,45 @@ fun ApplicationsPane(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BuiltinSquircleTile(
+    label: String,
+    glyph: String,
+    colors: List<Color>,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(58.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Brush.linearGradient(colors))
+                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(18.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            BasicText(
+                text = glyph,
+                style = MeeGoTypography.PaneTitle.copy(
+                    fontSize = if (glyph.length > 1) 18.sp else 24.sp,
+                    color = Color.White,
+                ),
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        BasicText(
+            text = label,
+            style = MeeGoTypography.AppLabel.copy(textAlign = TextAlign.Center),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

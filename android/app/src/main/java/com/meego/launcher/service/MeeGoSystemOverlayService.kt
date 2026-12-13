@@ -15,6 +15,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +48,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -303,72 +307,77 @@ private fun MeeGoOverlayHost(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                // Left of center camera cutout
+                // Left of center camera cutout: minimal N9 signal bars + Wi-Fi + unread cyan dot
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    BasicText(
-                        text = if (quickState.wifiEnabled) "Wi-Fi" else "5G",
-                        style = MeeGoTypography.SectionLabel.copy(
-                            color = MeeGoColors.TextPrimary,
-                            fontSize = 11.sp,
-                        ),
-                    )
-                    if (quickState.bluetoothEnabled) {
-                        BasicText(
-                            text = "BT",
-                            style = MeeGoTypography.SectionLabel.copy(
-                                color = MeeGoColors.TextSecondary,
-                                fontSize = 10.sp,
-                            ),
+                    Canvas(modifier = Modifier.size(width = 16.dp, height = 10.dp)) {
+                        val barW = 2.4.dp.toPx()
+                        val gap = 1.6.dp.toPx()
+                        val heights = listOf(0.35f, 0.55f, 0.78f, 1.0f)
+                        heights.forEachIndexed { idx, frac ->
+                            val bh = size.height * frac
+                            drawRoundRect(
+                                color = Color(0xFFE0E0E0),
+                                topLeft = Offset(idx * (barW + gap), size.height - bh),
+                                size = Size(barW, bh),
+                                cornerRadius = CornerRadius(1f, 1f),
+                            )
+                        }
+                    }
+                    if (quickState.wifiEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFDCDCDC)),
                         )
                     }
                     if (unread.isNotEmpty()) {
                         Box(
                             modifier = Modifier
-                                .size(7.dp)
+                                .size(6.dp)
                                 .clip(CircleShape)
                                 .background(MeeGoColors.AccentBlue),
                         )
                     }
                 }
 
-                // Right of center camera cutout
+                // Right of center camera cutout: minimal N9 clock + battery pill
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     if (quickState.ringer == RingerModeState.SILENT) {
-                        BasicText(
-                            text = "SILENT",
-                            style = MeeGoTypography.SectionLabel.copy(
-                                color = MeeGoColors.AccentBlue,
-                                fontSize = 10.sp,
-                            ),
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(MeeGoColors.AccentBlue),
                         )
                     }
                     BasicText(
                         text = clockText,
-                        style = MeeGoTypography.AppLabel.copy(fontSize = 12.sp),
-                    )
-                    BasicText(
-                        text = "$batteryPct%",
-                        style = MeeGoTypography.CardBody.copy(fontSize = 11.sp),
+                        style = MeeGoTypography.AppLabel.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Normal,
+                            color = Color(0xFFEAEAEA),
+                        ),
                     )
                     // N9 Battery Pill
                     Box(
                         modifier = Modifier
-                            .width(20.dp)
-                            .height(10.dp)
-                            .border(1.dp, MeeGoColors.TextSecondary, RoundedCornerShape(3.dp))
-                            .padding(2.dp),
+                            .width(19.dp)
+                            .height(9.dp)
+                            .border(1.dp, Color(0xFFAAAAAA), RoundedCornerShape(2.5.dp))
+                            .padding(1.5.dp),
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(batteryPct / 100f)
                                 .height(6.dp)
-                                .background(MeeGoColors.TextPrimary, RoundedCornerShape(1.dp)),
+                                .background(Color(0xFFEAEAEA), RoundedCornerShape(1.dp)),
                         )
                     }
                 }
