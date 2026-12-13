@@ -1,5 +1,6 @@
 package com.meego.launcher.data
 
+import android.app.ActivityManager
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
@@ -36,7 +37,7 @@ class AppRepository(
     val openTasks: StateFlow<List<OpenAppTask>> = _openTasks.asStateFlow()
 
     private val activityInfoMap = ConcurrentHashMap<String, LauncherActivityInfo>()
-    private val dismissedTaskPackages = mutableSetOf<String>()
+    private val dismissedTaskTimestamps = ConcurrentHashMap<String, Long>()
 
     private val callback = object : LauncherApps.Callback() {
         override fun onPackageRemoved(packageName: String, user: UserHandle) = reloadApps()
@@ -106,9 +107,10 @@ class AppRepository(
             ?.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 1000L * 60 * 60 * 12, now)
             .orEmpty()
             .filter {
+                val dismissedAt = dismissedTaskTimestamps[it.packageName] ?: 0L
                 it.lastTimeUsed > 0L &&
+                    it.lastTimeUsed > dismissedAt &&
                     it.packageName != context.packageName &&
-                    !dismissedTaskPackages.contains(it.packageName) &&
                     appByPkg.containsKey(it.packageName)
             }
             .sortedByDescending { it.lastTimeUsed }
@@ -117,7 +119,8 @@ class AppRepository(
 
         val merged = LinkedHashMap<String, OpenAppTask>()
         for (existing in _openTasks.value) {
-            if (!dismissedTaskPackages.contains(existing.packageName)) {
+            val dismissedAt = dismissedTaskTimestamps[existing.packageName] ?: 0L
+            if (existing.lastUsedMillis > dismissedAt) {
                 merged[existing.packageName] = existing
             }
         }
@@ -141,7 +144,7 @@ class AppRepository(
     }
 
     fun launchApp(app: MeeGoAppItem) {
-        dismissedTaskPackages.remove(app.packageName)
+        dismissedTaskTimestamps.remove(app.packageName)
         runCatching {
             launcherApps.startMainActivity(app.componentName, app.userHandle, null, null)
         }
@@ -169,12 +172,19 @@ class AppRepository(
 
     fun dismissTask(taskId: String) {
         val target = _openTasks.value.firstOrNull { it.id == taskId } ?: return
-        dismissedTaskPackages.add(target.packageName)
+        dismissedTaskTimestamps[target.packageName] = System.currentTimeMillis()
         _openTasks.value = _openTasks.value.filterNot { it.id == taskId }
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        runCatching { am?.killBackgroundProcesses(target.packageName) }
     }
 
     fun clearAllTasks() {
-        _openTasks.value.forEach { dismissedTaskPackages.add(it.packageName) }
+        val now = System.currentTimeMillis()
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        _openTasks.value.forEach {
+            dismissedTaskTimestamps[it.packageName] = now
+            runCatching { am?.killBackgroundProcesses(it.packageName) }
+        }
         _openTasks.value = emptyList()
     }
 
