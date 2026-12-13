@@ -1,19 +1,32 @@
 package com.meego.launcher.ui.switcher
 
 import android.content.Intent
+import android.graphics.Rect
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
+import android.view.View
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +39,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -44,7 +56,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +68,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -69,19 +82,21 @@ import com.meego.launcher.domain.model.MeeGoNotificationItem
 import com.meego.launcher.domain.model.OpenAppTask
 import com.meego.launcher.engine.IconPackEngine
 import com.meego.launcher.engine.TaskSnapshotCache
+import com.meego.launcher.ui.components.HarmattanGridScrollbar
 import com.meego.launcher.ui.components.SquircleAppIcon
 import com.meego.launcher.ui.theme.MeeGoColors
 import com.meego.launcher.ui.theme.MeeGoMotion
 import com.meego.launcher.ui.theme.MeeGoTypography
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
- * View 3: Open Applications Switcher — Live Snapshot & Fallback Cards.
- * - Renders Android 11+ AccessibilityService snapshots from TaskSnapshotCache with top dark scrim.
- * - Falls back automatically to Palette-tinted cards + live notification/media/squircle content.
- * - Prevents accidental card flicks while scrolling: when the grid is scrollable, normal swipes
- *   scroll the grid freely and cards dismiss via hold-and-flick up or the top-right X button;
- *   when all cards fit on screen without scrolling, direct upward flick also dismisses immediately.
+ * View 3: True Edge-to-Edge Nokia N9 Open Applications Switcher (Walkthrough 03:56–04:12).
+ * - Tight 2x2 / 3x3 edge-to-edge live app windows (6.dp gutters) at exact phone screen aspect ratio.
+ * - Zero redundant icon+label footers and zero permanent X clutter during normal browsing.
+ * - Long-press any card to enter Close Mode (red X badges + bottom "Close all" 20ms cascade & "Done").
+ * - Effortless vertical scrolling with zero accidental flicks; clip-reveal spatial resume on tap.
  */
 @Composable
 fun OpenAppsPane(
@@ -91,13 +106,14 @@ fun OpenAppsPane(
     appRepository: AppRepository,
     iconEngine: IconPackEngine,
     usageAccessGranted: Boolean,
-    onFocusTask: (OpenAppTask) -> Unit,
+    onFocusTask: (OpenAppTask, View?, Rect?) -> Unit,
     onDismissTask: (String) -> Unit,
     onClearAll: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     var columns by remember { mutableIntStateOf(2) }
+    var closeMode by remember { mutableStateOf(false) }
     var closingAllCascade by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
     val gridScrollable by remember {
@@ -111,11 +127,16 @@ fun OpenAppsPane(
             .coerceIn(0.40f, 0.75f)
     }
 
+    LaunchedEffect(tasks.isEmpty()) {
+        if (tasks.isEmpty()) closeMode = false
+    }
+
     LaunchedEffect(closingAllCascade) {
         if (closingAllCascade) {
             delay((tasks.size * 20L) + 240L)
             onClearAll()
             closingAllCascade = false
+            closeMode = false
         }
     }
 
@@ -146,19 +167,15 @@ fun OpenAppsPane(
                 }
             },
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxSize()) {
             if (!usageAccessGranted) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 10.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(MeeGoColors.CardDarkSurface)
-                        .border(1.dp, MeeGoColors.NokiaMeeGoBlue, RoundedCornerShape(12.dp))
+                        .border(1.dp, MeeGoColors.NokiaMeeGoBlue, RoundedCornerShape(10.dp))
                         .clickable {
                             context.startActivity(
                                 Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
@@ -196,94 +213,135 @@ fun OpenAppsPane(
                     )
                 }
             } else {
-                LazyVerticalGrid(
-                    state = gridState,
-                    columns = GridCells.Fixed(columns),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentPadding = PaddingValues(bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    itemsIndexed(
-                        items = tasks,
-                        key = { _, it -> it.id },
-                    ) { idx, task ->
-                        val latestNotif = remember(notifications, task.packageName) {
-                            notifications.firstOrNull {
-                                it.packageName == task.packageName && !it.isOngoing
-                            } ?: notifications.firstOrNull { it.packageName == task.packageName }
-                        }
-                        val activeMedia = remember(mediaState, task.packageName) {
-                            mediaState?.takeIf { it.packageName == task.packageName }
-                        }
-                        val snapshot = remember(task.packageName, snapshotRevision) {
-                            TaskSnapshotCache[task.packageName]
-                        }
-
-                        OpenAppPreviewCard(
-                            task = task,
-                            cardIndex = idx,
-                            closingAllCascade = closingAllCascade,
-                            screenAspectRatio = trueScreenAspectRatio,
-                            isMostRecent = idx == 0,
-                            compact = columns == 3,
-                            gridScrollable = gridScrollable,
-                            snapshot = snapshot,
-                            latestNotif = latestNotif,
-                            activeMedia = activeMedia,
-                            appRepository = appRepository,
-                            iconEngine = iconEngine,
-                            onFocus = { onFocusTask(task) },
-                            onDismiss = { onDismissTask(task.id) },
-                        )
-                    }
-                }
-
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 4.dp),
-                    contentAlignment = Alignment.Center,
+                        .weight(1f),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(MeeGoColors.CardElevated)
-                            .border(1.dp, MeeGoColors.DividerHairline, RoundedCornerShape(99.dp))
-                            .clickable {
-                                if (!closingAllCascade) {
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    closingAllCascade = true
-                                }
-                            }
-                            .padding(horizontal = 24.dp, vertical = 8.dp),
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Fixed(columns),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = 6.dp,
+                            end = 6.dp,
+                            top = 6.dp,
+                            bottom = if (closeMode) 76.dp else 14.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        BasicText("Close all", style = MeeGoTypography.AppLabel)
+                        itemsIndexed(
+                            items = tasks,
+                            key = { _, it -> it.id },
+                        ) { idx, task ->
+                            val latestNotif = remember(notifications, task.packageName) {
+                                notifications.firstOrNull {
+                                    it.packageName == task.packageName && !it.isOngoing
+                                } ?: notifications.firstOrNull { it.packageName == task.packageName }
+                            }
+                            val activeMedia = remember(mediaState, task.packageName) {
+                                mediaState?.takeIf { it.packageName == task.packageName }
+                            }
+                            val snapshot = remember(task.packageName, snapshotRevision) {
+                                TaskSnapshotCache[task.packageName]
+                            }
+
+                            EdgeToEdgeTaskCard(
+                                task = task,
+                                cardIndex = idx,
+                                closeMode = closeMode,
+                                closingAllCascade = closingAllCascade,
+                                screenAspectRatio = trueScreenAspectRatio,
+                                isMostRecent = idx == 0,
+                                compact = columns == 3,
+                                allowDirectFlick = closeMode || !gridScrollable,
+                                snapshot = snapshot,
+                                latestNotif = latestNotif,
+                                activeMedia = activeMedia,
+                                appRepository = appRepository,
+                                iconEngine = iconEngine,
+                                onFocus = { bounds -> onFocusTask(task, view, bounds) },
+                                onEnterCloseMode = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    closeMode = true
+                                },
+                                onDismiss = { onDismissTask(task.id) },
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
                     }
+
+                    HarmattanGridScrollbar(
+                        state = gridState,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+
+        // Bottom Close Mode Action Bar ("Close all" + "Done")
+        AnimatedVisibility(
+            visible = closeMode && tasks.isNotEmpty(),
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 18.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(MeeGoColors.AlertCrimson)
+                        .clickable {
+                            if (!closingAllCascade) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                closingAllCascade = true
+                            }
+                        }
+                        .padding(horizontal = 22.dp, vertical = 9.dp),
+                ) {
+                    BasicText("Close all", style = MeeGoTypography.NotificationTitle)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(MeeGoColors.CardElevated)
+                        .border(1.dp, MeeGoColors.DividerHairline, RoundedCornerShape(99.dp))
+                        .clickable {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            closeMode = false
+                        }
+                        .padding(horizontal = 22.dp, vertical = 9.dp),
+                ) {
+                    BasicText("Done", style = MeeGoTypography.NotificationTitle)
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun OpenAppPreviewCard(
+private fun EdgeToEdgeTaskCard(
     task: OpenAppTask,
     cardIndex: Int,
+    closeMode: Boolean,
     closingAllCascade: Boolean,
     screenAspectRatio: Float,
     isMostRecent: Boolean,
     compact: Boolean,
-    gridScrollable: Boolean,
+    allowDirectFlick: Boolean,
     snapshot: ImageBitmap?,
     latestNotif: MeeGoNotificationItem?,
     activeMedia: MediaPlaybackState?,
     appRepository: AppRepository,
     iconEngine: IconPackEngine,
-    onFocus: () -> Unit,
+    onFocus: (Rect?) -> Unit,
+    onEnterCloseMode: () -> Unit,
     onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
     val view = LocalView.current
@@ -293,8 +351,20 @@ private fun OpenAppPreviewCard(
 
     val dragY = remember(task.id) { Animatable(0f) }
     val cascadeAlpha = remember(task.id) { Animatable(1f) }
-    var armedForFlick by remember(task.id) { mutableStateOf(false) }
     val velocityTracker = remember { VelocityTracker() }
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    var cardBounds by remember { mutableStateOf<Rect?>(null) }
+
+    val baseScale by animateFloatAsState(
+        targetValue = when {
+            closeMode -> 0.96f
+            isPressed -> 0.96f
+            else -> 1f
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessHigh),
+        label = "cardScale",
+    )
 
     LaunchedEffect(closingAllCascade) {
         if (closingAllCascade) {
@@ -323,303 +393,227 @@ private fun OpenAppPreviewCard(
         iconEngine.getCachedCardTint(task.packageName) ?: Color(0xFF14181F)
     }
     val tintBottom = Color(0xFF090A0C)
-    val cardShape = RoundedCornerShape(12.dp)
+    val cardShape = RoundedCornerShape(8.dp)
 
-    val cardModifier = Modifier
-        .fillMaxWidth()
-        .graphicsLayer {
-            translationY = dragY.value
-            val armedScale = if (armedForFlick) 1.04f else 1f
-            val dragScale = (1f + dragY.value / 1100f).coerceIn(0.85f, 1f)
-            val s = armedScale * dragScale
-            scaleX = s
-            scaleY = s
-            alpha = ((1f + dragY.value / 340f).coerceIn(0.1f, 1f)) * cascadeAlpha.value
-        }
-        // When grid has many apps (scrollable), hold-to-flick avoids hijacking grid scroll!
-        .pointerInput(task.id) {
-            detectDragGesturesAfterLongPress(
-                onDragStart = {
-                    armedForFlick = true
-                    velocityTracker.resetTracking()
-                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                },
-                onDragEnd = {
-                    val vy = velocityTracker.calculateVelocity().y
-                    val currentY = dragY.value
-                    armedForFlick = false
-                    scope.launch {
-                        if (currentY < -90f || (currentY < -20f && vy < flickThresholdPxPerSec)) {
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            dragY.animateTo(-750f, tween(150, easing = MeeGoMotion.HarmattanEasing))
-                            onDismiss()
-                        } else {
-                            dragY.animateTo(0f, MeeGoMotion.harmattanSpring())
-                        }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(screenAspectRatio)
+            .onGloballyPositioned { coords ->
+                val b = coords.boundsInWindow()
+                cardBounds = Rect(
+                    b.left.roundToInt(),
+                    b.top.roundToInt(),
+                    b.right.roundToInt(),
+                    b.bottom.roundToInt(),
+                )
+            }
+            .graphicsLayer {
+                translationY = dragY.value
+                val dragScale = (1f + dragY.value / 1100f).coerceIn(0.85f, 1f)
+                val s = baseScale * dragScale
+                scaleX = s
+                scaleY = s
+                alpha = ((1f + dragY.value / 340f).coerceIn(0.1f, 1f)) * cascadeAlpha.value
+            }
+            .then(
+                if (allowDirectFlick) {
+                    Modifier.pointerInput(task.id, allowDirectFlick) {
+                        detectVerticalDragGestures(
+                            onDragStart = { velocityTracker.resetTracking() },
+                            onDragEnd = {
+                                val vy = velocityTracker.calculateVelocity().y
+                                val currentY = dragY.value
+                                scope.launch {
+                                    if (currentY < -95f || (currentY < -24f && vy < flickThresholdPxPerSec)) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        dragY.animateTo(-750f, tween(150, easing = MeeGoMotion.MeeGoDecelerateEasing))
+                                        onDismiss()
+                                    } else {
+                                        dragY.animateTo(0f, MeeGoMotion.harmattanSpring())
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                scope.launch { dragY.animateTo(0f, MeeGoMotion.harmattanSpring()) }
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                val next = (dragY.value + dragAmount).coerceAtMost(0f)
+                                if (next < -6f || dragY.value < -6f) {
+                                    change.consume()
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    scope.launch { dragY.snapTo(next) }
+                                }
+                            },
+                        )
                     }
-                },
-                onDragCancel = {
-                    armedForFlick = false
-                    scope.launch { dragY.animateTo(0f, MeeGoMotion.harmattanSpring()) }
-                },
-                onDrag = { change, dragAmount ->
-                    change.consume()
-                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-                    val next = (dragY.value + dragAmount.y).coerceAtMost(0f)
-                    scope.launch { dragY.snapTo(next) }
+                } else {
+                    Modifier
                 },
             )
-        }
-        // When all cards fit on screen (!gridScrollable), also support immediate upward flick
-        .then(
-            if (!gridScrollable) {
-                Modifier.pointerInput(task.id, gridScrollable) {
-                    detectVerticalDragGestures(
-                        onDragStart = { velocityTracker.resetTracking() },
-                        onDragEnd = {
-                            val vy = velocityTracker.calculateVelocity().y
-                            val currentY = dragY.value
-                            scope.launch {
-                                if (currentY < -100f || (currentY < -24f && vy < flickThresholdPxPerSec)) {
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    dragY.animateTo(-750f, tween(150, easing = MeeGoMotion.HarmattanEasing))
-                                    onDismiss()
-                                } else {
-                                    dragY.animateTo(0f, MeeGoMotion.harmattanSpring())
-                                }
-                            }
-                        },
-                        onDragCancel = {
-                            scope.launch { dragY.animateTo(0f, MeeGoMotion.harmattanSpring()) }
-                        },
-                        onVerticalDrag = { change, dragAmount ->
-                            val next = (dragY.value + dragAmount).coerceAtMost(0f)
-                            if (next < -6f || dragY.value < -6f) {
-                                change.consume()
-                                velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                scope.launch { dragY.snapTo(next) }
-                            }
-                        },
-                    )
-                }
-            } else {
-                Modifier
-            },
-        )
-
-    Column(
-        modifier = cardModifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .clip(cardShape)
+            .background(Brush.verticalGradient(listOf(tintTop, tintBottom)))
+            .border(
+                1.dp,
+                if (isMostRecent && !closeMode) MeeGoColors.NokiaMeeGoBlue else MeeGoColors.DividerHairline,
+                cardShape,
+            )
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    if (!closeMode) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onFocus(cardBounds)
+                    }
+                },
+                onLongClick = onEnterCloseMode,
+            ),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(screenAspectRatio)
-                .clip(cardShape)
-                .background(Brush.verticalGradient(listOf(tintTop, tintBottom)))
-                .border(
-                    1.dp,
-                    if (isMostRecent) MeeGoColors.NokiaMeeGoBlue else MeeGoColors.DividerHairline,
-                    cardShape,
+        if (snapshot != null) {
+            // Pure full-bleed live N9 app window snapshot (zero text/scrim clutter in normal mode)
+            Image(
+                bitmap = snapshot,
+                contentDescription = task.appName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            // Automatic Fallback for FLAG_SECURE / uncaptured apps
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(if (compact) 7.dp else 12.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                BasicText(
+                    text = task.appName,
+                    style = MeeGoTypography.NotificationTitle.copy(fontSize = if (compact) 10.5.sp else 13.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                .clickable(onClick = onFocus),
-        ) {
-            if (snapshot != null) {
-                // Live Android 11+ AccessibilityService Screenshot Preview (1:1 true screen aspect)
-                Image(
-                    bitmap = snapshot,
-                    contentDescription = task.appName,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                // Top dark vertical scrim for app title & X legibility
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent),
-                            ),
-                        ),
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BasicText(
-                        text = task.appName,
-                        style = MeeGoTypography.NotificationTitle.copy(fontSize = if (compact) 11.sp else 13.sp),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(modifier = Modifier.width(22.dp))
-                }
-            } else {
-                // Automatic Fallback: Palette-tinted gradient + active media/notification or squircle
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(if (compact) 8.dp else 12.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        BasicText(
-                            text = task.appName,
-                            style = MeeGoTypography.NotificationTitle.copy(fontSize = if (compact) 11.sp else 13.sp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(modifier = Modifier.width(22.dp))
+
+                when {
+                    activeMedia != null -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .padding(vertical = 8.dp),
+                            verticalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            activeMedia.albumArt?.let { art ->
+                                Image(
+                                    bitmap = art.asImageBitmap(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(6.dp)),
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            BasicText(
+                                text = activeMedia.title,
+                                style = MeeGoTypography.NotificationTitle.copy(fontSize = 11.5.sp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            BasicText(
+                                text = if (activeMedia.isPlaying) "Playing · ${activeMedia.artist}" else "Paused",
+                                style = MeeGoTypography.CardBody.copy(fontSize = 10.sp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
 
-                    when {
-                        activeMedia != null -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                                    .padding(vertical = 8.dp),
-                                verticalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                activeMedia.albumArt?.let { art ->
-                                    Image(
-                                        bitmap = art.asImageBitmap(),
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(8.dp)),
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                BasicText(
-                                    text = activeMedia.title,
-                                    style = MeeGoTypography.NotificationTitle.copy(fontSize = 12.sp),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                BasicText(
-                                    text = if (activeMedia.isPlaying) "Playing · ${activeMedia.artist}" else "Paused",
-                                    style = MeeGoTypography.CardBody.copy(fontSize = 10.5.sp),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-
-                        latestNotif != null -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                                    .padding(vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                BasicText(
-                                    text = latestNotif.title,
-                                    style = MeeGoTypography.NotificationTitle.copy(fontSize = if (compact) 10.5.sp else 12.5.sp),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                BasicText(
-                                    text = latestNotif.body,
-                                    style = MeeGoTypography.NotificationBody.copy(
-                                        fontSize = if (compact) 10.sp else 11.5.sp,
-                                        color = Color(0xFFD0D0D0),
-                                    ),
-                                    maxLines = if (compact) 3 else 5,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                latestNotif.pictureBitmap?.let { pic ->
-                                    Image(
-                                        bitmap = pic.asImageBitmap(),
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(6.dp)),
-                                    )
-                                }
-                            }
-                        }
-
-                        else -> {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                SquircleAppIcon(
-                                    activityInfo = activityInfo,
-                                    versionCode = matchingApp?.versionCode ?: 1L,
-                                    iconEngine = iconEngine,
-                                    size = if (compact) 38.dp else 56.dp,
+                    latestNotif != null -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .padding(vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            BasicText(
+                                text = latestNotif.title,
+                                style = MeeGoTypography.NotificationTitle.copy(fontSize = if (compact) 10.sp else 12.sp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            BasicText(
+                                text = latestNotif.body,
+                                style = MeeGoTypography.NotificationBody.copy(
+                                    fontSize = if (compact) 9.5.sp else 11.sp,
+                                    color = Color(0xFFD0D0D0),
+                                ),
+                                maxLines = if (compact) 3 else 5,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            latestNotif.pictureBitmap?.let { pic ->
+                                Image(
+                                    bitmap = pic.asImageBitmap(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(6.dp)),
                                 )
                             }
                         }
                     }
 
-                    BasicText(
-                        text = "Active ${task.lastActiveLabel}",
-                        style = MeeGoTypography.CardBody.copy(
-                            fontSize = 10.sp,
-                            color = MeeGoColors.InkSecondary,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    else -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SquircleAppIcon(
+                                activityInfo = activityInfo,
+                                versionCode = matchingApp?.versionCode ?: 1L,
+                                iconEngine = iconEngine,
+                                precomputedKey = matchingApp?.iconCacheKey.orEmpty(),
+                                size = if (compact) 36.dp else 56.dp,
+                            )
+                        }
+                    }
                 }
+
+                BasicText(
+                    text = task.lastActiveLabel,
+                    style = MeeGoTypography.CardBody.copy(fontSize = 10.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
+        }
 
-            // Top-right X close button
+        // Red X Close Badge ONLY in Close Mode (clean N9 multitasking look!)
+        if (closeMode) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(6.dp)
-                    .size(20.dp)
+                    .size(24.dp)
                     .clip(CircleShape)
-                    .background(Color(0xB3000000))
+                    .background(MeeGoColors.AlertCrimson)
+                    .border(1.dp, MeeGoColors.CanvasPureBlack, CircleShape)
                     .clickable {
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        onDismiss()
+                        scope.launch {
+                            dragY.animateTo(-420f, tween(150, easing = MeeGoMotion.MeeGoDecelerateEasing))
+                            onDismiss()
+                        }
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                BasicText("✕", style = MeeGoTypography.AppLabel.copy(fontSize = 10.sp))
+                BasicText("✕", style = MeeGoTypography.BadgeDigit)
             }
-        }
-
-        Spacer(modifier = Modifier.height(7.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            SquircleAppIcon(
-                activityInfo = activityInfo,
-                versionCode = matchingApp?.versionCode ?: 1L,
-                iconEngine = iconEngine,
-                size = 18.dp,
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            BasicText(
-                text = task.appName,
-                style = MeeGoTypography.AppLabel.copy(fontSize = 12.sp),
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
