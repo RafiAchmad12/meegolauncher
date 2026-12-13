@@ -17,6 +17,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -185,19 +187,17 @@ fun EventsPane(
                     ) {
                         if (!notificationAccessEnabled) {
                             BorderlessPromptRow("Enable Notification & Media Access") {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    },
+                                IntentLauncher.startActivitySafely(
+                                    context,
+                                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
                                 )
                             }
                         }
                         if (!accessibilityOverlayEnabled) {
                             BorderlessPromptRow("Enable MeeGo Status Bar Overlay") {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    },
+                                IntentLauncher.startActivitySafely(
+                                    context,
+                                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
                                 )
                             }
                         }
@@ -690,7 +690,7 @@ private fun MusicNoteVector(modifier: Modifier = Modifier) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun BorderlessNotificationRow(
     item: MeeGoNotificationItem,
@@ -832,6 +832,25 @@ private fun BorderlessNotificationRow(
                     )
                 }
 
+                if (item.progressMax > 0 && item.progress >= 0) {
+                    val progFrac = (item.progress.toFloat() / item.progressMax.toFloat()).coerceIn(0f, 1f)
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(Color(0xFF222222)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progFrac)
+                                .height(2.5.dp)
+                                .background(MeeGoColors.NokiaMeeGoBlue, RoundedCornerShape(99.dp)),
+                        )
+                    }
+                }
+
                 item.replies.forEach { reply ->
                     BasicText(
                         text = "You: $reply",
@@ -851,9 +870,9 @@ private fun BorderlessNotificationRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (item.canReply) {
                             BasicText(
