@@ -1,19 +1,22 @@
 package com.meego.launcher.data
 
 import android.app.ActivityManager
+import android.app.ActivityOptions
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherActivityInfo
 import android.content.pm.LauncherApps
-import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Process
 import android.os.UserHandle
 import android.provider.Settings
+import android.view.View
 import com.meego.launcher.domain.model.MeeGoAppItem
 import com.meego.launcher.domain.model.OpenAppTask
+import com.meego.launcher.engine.IconPackEngine
 import com.meego.launcher.engine.TaskSnapshotCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -91,6 +94,11 @@ class AppRepository(
                         componentName = info.componentName,
                         userHandle = user,
                         versionCode = versionCode,
+                        iconCacheKey = IconPackEngine.buildCacheKey(
+                            info.componentName.packageName,
+                            info.componentName.className,
+                            versionCode,
+                        ),
                         pinned = pinnedIds.contains(id),
                         isSystemApp = isSystem,
                     )
@@ -167,17 +175,40 @@ class AppRepository(
         _openTasks.value = merged.values.sortedByDescending { it.lastUsedMillis }
     }
 
-    fun launchApp(app: MeeGoAppItem) {
+    fun launchApp(
+        app: MeeGoAppItem,
+        sourceView: View? = null,
+        sourceBounds: Rect? = null,
+    ) {
         dismissedTaskTimestamps.remove(app.packageName)
+        val optsBundle = if (sourceView != null && sourceBounds != null &&
+            sourceBounds.width() > 0 && sourceBounds.height() > 0
+        ) {
+            runCatching {
+                ActivityOptions.makeClipRevealAnimation(
+                    sourceView,
+                    sourceBounds.left,
+                    sourceBounds.top,
+                    sourceBounds.width(),
+                    sourceBounds.height(),
+                ).toBundle()
+            }.getOrNull()
+        } else {
+            null
+        }
         runCatching {
-            launcherApps.startMainActivity(app.componentName, app.userHandle, null, null)
+            launcherApps.startMainActivity(app.componentName, app.userHandle, sourceBounds, optsBundle)
         }
         recordTaskLaunch(app)
     }
 
-    fun launchPackage(packageName: String) {
+    fun launchPackage(
+        packageName: String,
+        sourceView: View? = null,
+        sourceBounds: Rect? = null,
+    ) {
         val match = _apps.value.firstOrNull { it.packageName == packageName } ?: return
-        launchApp(match)
+        launchApp(match, sourceView, sourceBounds)
     }
 
     private fun recordTaskLaunch(app: MeeGoAppItem) {

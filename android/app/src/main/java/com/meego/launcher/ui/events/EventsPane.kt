@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -53,6 +54,7 @@ import com.meego.launcher.data.AppRepository
 import com.meego.launcher.domain.model.MediaPlaybackState
 import com.meego.launcher.domain.model.MeeGoNotificationItem
 import com.meego.launcher.service.MeeGoNotificationListener
+import com.meego.launcher.ui.components.HarmattanListScrollbar
 import com.meego.launcher.ui.components.SquircleShape
 import com.meego.launcher.ui.theme.MeeGoColors
 import com.meego.launcher.ui.theme.MeeGoTypography
@@ -96,14 +98,19 @@ fun EventsPane(
 
     val ongoingNotifications = remember(notifications) { notifications.filter { it.isOngoing } }
     val realNotifications = remember(notifications) { notifications.filterNot { it.isOngoing } }
+    val listState = rememberLazyListState()
 
-    LazyColumn(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MeeGoColors.CanvasPureBlack),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
         // Section Header: "Today, Sunday 13 Dec" (22.sp Light #FFFFFF)
         item(key = "events_header") {
             Row(
@@ -287,6 +294,12 @@ fun EventsPane(
                 }
             }
         }
+        }
+
+        HarmattanListScrollbar(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 
