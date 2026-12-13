@@ -3,13 +3,15 @@ package com.meego.launcher.ui.theme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.meego.launcher.R
 
 /**
  * Nokia N9 MeeGo 1.2 Harmattan AMOLED Design Tokens.
- * Material3 is intentionally omitted to eliminate extra ripple/theme overhead.
+ * Uses bundled Fira Sans (OFL humanist sans matching Nokia Pure Text proportions).
  */
 object MeeGoColors {
     val BackgroundPrimary = Color(0xFF000000)
@@ -18,28 +20,43 @@ object MeeGoColors {
     val BorderCard = Color(0xFF262626)
     val SurfaceOverlay = Color(0xE60A0A0A)
     val AccentBlue = Color(0xFF0072C6)
+    val AccentBlueSoft = Color(0x330072C6)
     val TextPrimary = Color(0xFFFFFFFF)
     val TextSecondary = Color(0xFF9E9E9E)
+    val TextMuted = Color(0xFF666666)
     val DangerRed = Color(0xFFEF5350)
 }
 
 object MeeGoTypography {
-    private val HarmattanSans = FontFamily.SansSerif
+    val HarmattanSans = FontFamily(
+        Font(R.font.fira_sans_light, FontWeight.Light),
+        Font(R.font.fira_sans_regular, FontWeight.Normal),
+        Font(R.font.fira_sans_medium, FontWeight.Medium),
+    )
+
+    val ClockGlance = TextStyle(
+        fontFamily = HarmattanSans,
+        fontWeight = FontWeight.Light,
+        fontSize = 76.sp,
+        lineHeight = 78.sp,
+        letterSpacing = (-2).sp,
+        color = MeeGoColors.TextPrimary,
+    )
 
     val ClockHero = TextStyle(
         fontFamily = HarmattanSans,
         fontWeight = FontWeight.Light,
-        fontSize = 52.sp,
-        lineHeight = 54.sp,
-        letterSpacing = (-1).sp,
+        fontSize = 54.sp,
+        lineHeight = 56.sp,
+        letterSpacing = (-1.2).sp,
         color = MeeGoColors.TextPrimary,
     )
 
     val PaneTitle = TextStyle(
         fontFamily = HarmattanSans,
         fontWeight = FontWeight.Light,
-        fontSize = 20.sp,
-        lineHeight = 24.sp,
+        fontSize = 22.sp,
+        lineHeight = 26.sp,
         color = MeeGoColors.TextPrimary,
     )
 
