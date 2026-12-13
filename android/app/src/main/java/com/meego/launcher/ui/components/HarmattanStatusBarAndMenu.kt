@@ -161,6 +161,7 @@ fun HarmattanStatusMenuOverlay(
     topOffset: Dp,
     quickState: QuickSettingsState,
     volumePercent: Int,
+    accessibilityActive: Boolean,
     onDismiss: () -> Unit,
     onSelectProfile: (RingerModeState) -> Unit,
     onWifiClick: () -> Unit,
@@ -168,6 +169,7 @@ fun HarmattanStatusMenuOverlay(
     onBluetoothClick: () -> Unit,
     onBrightnessChange: (Int) -> Unit,
     onVolumeChange: (Int) -> Unit,
+    onBankingSafeClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
@@ -311,6 +313,59 @@ fun HarmattanStatusMenuOverlay(
                     label = "Volume",
                     percent = volumePercent,
                     onPercentChange = onVolumeChange,
+                )
+            }
+
+            // 4. One-Tap Banking Safe Mode Pill (calls AccessibilityService.disableSelf() immediately)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (accessibilityActive) Color(0xFF231214) else MeeGoColors.CardDarkSurface,
+                    )
+                    .border(
+                        1.dp,
+                        if (accessibilityActive) MeeGoColors.AlertCrimson else MeeGoColors.DividerHairline,
+                        RoundedCornerShape(10.dp),
+                    )
+                    .clickable(enabled = accessibilityActive) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onBankingSafeClick()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (accessibilityActive) MeeGoColors.AlertCrimson else MeeGoColors.PresenceAvailableGreen,
+                            ),
+                    )
+                    BasicText(
+                        text = if (accessibilityActive) {
+                            "Optional Overlay Active"
+                        } else {
+                            "Banking Safe · Zero Accessibility"
+                        },
+                        style = MeeGoTypography.AppLabel.copy(
+                            color = if (accessibilityActive) MeeGoColors.InkPrimary else MeeGoColors.InkSecondary,
+                        ),
+                    )
+                }
+                BasicText(
+                    text = if (accessibilityActive) "Disable Now" else "Safe",
+                    style = MeeGoTypography.AppLabel.copy(
+                        fontWeight = FontWeight.Medium,
+                        color = if (accessibilityActive) MeeGoColors.AlertCrimson else MeeGoColors.PresenceAvailableGreen,
+                    ),
                 )
             }
         }

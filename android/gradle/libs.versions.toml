@@ -6,6 +6,7 @@ lifecycle = "2.9.0"
 activityCompose = "1.10.1"
 composeBom = "2025.05.00"
 coroutines = "1.10.2"
+collectionsImmutable = "0.3.8"
 paletteKtx = "1.0.0"
 shizuku = "13.1.5"
 junit = "4.13.2"
@@ -23,6 +24,7 @@ androidx-palette-ktx = { group = "androidx.palette", name = "palette-ktx", versi
 shizuku-api = { group = "dev.rikka.shizuku", name = "api", version.ref = "shizuku" }
 shizuku-provider = { group = "dev.rikka.shizuku", name = "provider", version.ref = "shizuku" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
+kotlinx-collections-immutable = { group = "org.jetbrains.kotlinx", name = "kotlinx-collections-immutable", version.ref = "collectionsImmutable" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]

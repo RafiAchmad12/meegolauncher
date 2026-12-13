@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Nokia N9 Harmattan Squircle Emblem -->
+    <path
+        android:fillColor="#0072C6"
+        android:pathData="M24,3C38.5,3 45,9.5 45,24C45,38.5 38.5,45 24,45C9.5,45 3,38.5 3,24C3,9.5 9.5,3 24,3Z" />
+    <path
+        android:fillColor="#1A9FFF"
+        android:fillAlpha="0.35"
+        android:pathData="M24,4C37.5,4 44,10 44,21C35,17 13,17 4,21C4,10 10.5,4 24,4Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M14,33V15H17.8L24,25.2L30.2,15H34V33H30.5V21.1L25.4,29.4H22.6L17.5,21.1V33H14Z" />
+</vector>

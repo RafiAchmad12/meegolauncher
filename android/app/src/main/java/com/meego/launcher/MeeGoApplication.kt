@@ -10,9 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 
 /**
- * Shared process-wide singleton graph so MainActivity, MeeGoLockActivity, and
- * MeeGoSystemOverlayService reuse ONE warm IconPackEngine RAM cache and ONE AppRepository
- * without re-querying PackageManager on every lock/wake cycle.
+ * Shared process-wide singleton graph reusing ONE memory-bounded IconPackEngine, ONE AppRepository,
+ * and ONE event-driven SystemController across Activities and Services.
  */
 class MeeGoApplication : Application() {
 
@@ -31,7 +30,9 @@ class MeeGoApplication : Application() {
         appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         appRepository = AppRepository(applicationContext, appScope)
         iconEngine = IconPackEngine(applicationContext)
-        systemController = SystemController(applicationContext)
+        systemController = SystemController(applicationContext, appScope).apply {
+            startObserving()
+        }
         ShizukuBridge.init()
     }
 

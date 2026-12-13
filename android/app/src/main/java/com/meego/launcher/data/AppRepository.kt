@@ -1,6 +1,5 @@
 package com.meego.launcher.data
 
-import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
@@ -17,14 +16,18 @@ import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
 import android.view.View
+import androidx.compose.runtime.Stable
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import com.meego.launcher.domain.model.MeeGoAppItem
 import com.meego.launcher.domain.model.OpenAppTask
 import com.meego.launcher.engine.IconPackEngine
 import com.meego.launcher.engine.IntentLauncher
 import com.meego.launcher.engine.ShizukuBridge
-import com.meego.launcher.engine.TaskSnapshotCache
 import com.meego.launcher.service.MeeGoNotificationListener
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,8 +37,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
+@Stable
 class AppRepository(
-    private val context: Context,
+    context: Context,
     private val scope: CoroutineScope,
 ) {
     companion object {
@@ -50,16 +54,17 @@ class AppRepository(
         private const val MAX_OPEN_TASKS = 12
     }
 
-    private val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
-    private val userManager = context.getSystemService(Context.USER_SERVICE) as? UserManager
-    private val packageManager = context.packageManager
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val launcherApps = appContext.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
+    private val userManager = appContext.getSystemService(Context.USER_SERVICE) as? UserManager
+    private val packageManager = appContext.packageManager
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private val _apps = MutableStateFlow<List<MeeGoAppItem>>(emptyList())
-    val apps: StateFlow<List<MeeGoAppItem>> = _apps.asStateFlow()
+    private val _apps = MutableStateFlow<ImmutableList<MeeGoAppItem>>(persistentListOf())
+    val apps: StateFlow<ImmutableList<MeeGoAppItem>> = _apps.asStateFlow()
 
-    private val _openTasks = MutableStateFlow<List<OpenAppTask>>(emptyList())
-    val openTasks: StateFlow<List<OpenAppTask>> = _openTasks.asStateFlow()
+    private val _openTasks = MutableStateFlow<ImmutableList<OpenAppTask>>(persistentListOf())
+    val openTasks: StateFlow<ImmutableList<OpenAppTask>> = _openTasks.asStateFlow()
 
     private val activityInfoMap = ConcurrentHashMap<String, LauncherActivityInfo>()
     private val dismissedTaskTimestamps = ConcurrentHashMap<String, Long>()
@@ -82,7 +87,7 @@ class AppRepository(
 
     init {
         loadDismissedTimestamps()
-        launcherApps.registerCallback(callback)
+        runCatching { launcherApps?.registerCallback(callback) }
         val profileFilter = IntentFilter().apply {
             addAction(Intent.ACTION_MANAGED_PROFILE_ADDED)
             addAction(Intent.ACTION_MANAGED_PROFILE_REMOVED)
@@ -91,13 +96,18 @@ class AppRepository(
         }
         runCatching {
             ContextCompat.registerReceiver(
-                context,
+                appContext,
                 profileReceiver,
                 profileFilter,
                 ContextCompat.RECEIVER_NOT_EXPORTED,
             )
         }
         reloadApps()
+    }
+
+    fun dispose() {
+        runCatching { launcherApps?.unregisterCallback(callback) }
+        runCatching { appContext.unregisterReceiver(profileReceiver) }
     }
 
     fun getActivityInfo(appId: String): LauncherActivityInfo? = activityInfoMap[appId]
@@ -113,11 +123,12 @@ class AppRepository(
                 .associate { it.value to it.index }
 
             val primaryUser = Process.myUserHandle()
-            val profiles = runCatching { launcherApps.profiles }
+            val profiles = runCatching { launcherApps?.profiles }
                 .getOrNull()
                 ?.takeIf { it.isNotEmpty() }
                 ?: listOf(primaryUser)
 
+            val freshMap = HashMap<String, LauncherActivityInfo>()
             val items = profiles.flatMap { profile ->
                 val serial = if (profile == primaryUser) {
                     0L
@@ -125,16 +136,19 @@ class AppRepository(
                     runCatching { userManager?.getSerialNumberForUser(profile) ?: profile.hashCode().toLong() }
                         .getOrDefault(profile.hashCode().toLong())
                 }
-                val activities = runCatching { launcherApps.getActivityList(null, profile) }.getOrDefault(emptyList())
+                val activities = runCatching {
+                    launcherApps?.getActivityList(null, profile)
+                }.getOrNull().orEmpty()
+
                 activities
-                    .filter { it.componentName.packageName != context.packageName }
+                    .filter { it.componentName.packageName != appContext.packageName }
                     .map { info ->
                         val id = if (profile == primaryUser) {
                             "${info.componentName.packageName}/${info.componentName.className}"
                         } else {
                             "${serial}:${info.componentName.packageName}/${info.componentName.className}"
                         }
-                        activityInfoMap[id] = info
+                        freshMap[id] = info
                         val pkgInfo = runCatching {
                             packageManager.getPackageInfo(info.componentName.packageName, 0)
                         }.getOrNull()
@@ -143,7 +157,7 @@ class AppRepository(
 
                         MeeGoAppItem(
                             id = id,
-                            label = info.label.toString(),
+                            label = runCatching { info.label.toString() }.getOrDefault(info.componentName.packageName),
                             packageName = info.componentName.packageName,
                             componentName = info.componentName,
                             userHandle = profile,
@@ -163,7 +177,10 @@ class AppRepository(
                         .thenBy { savedOrder[it.id] ?: Int.MAX_VALUE }
                         .thenBy { it.label.lowercase() },
                 )
+                .toImmutableList()
 
+            activityInfoMap.clear()
+            activityInfoMap.putAll(freshMap)
             _apps.value = items
             refreshOpenTasksInternal(items)
         }
@@ -176,10 +193,10 @@ class AppRepository(
         if (fromIdx == -1 || toIdx == -1 || fromIdx == toIdx) return
         val moved = list.removeAt(fromIdx)
         list.add(toIdx, moved)
-        _apps.value = list
+        _apps.value = list.toImmutableList()
         val serialized = list.joinToString("|") { it.id }
         scope.launch(Dispatchers.IO) {
-            prefs.edit().putString(KEY_CUSTOM_ORDER, serialized).apply()
+            prefs.edit { putString(KEY_CUSTOM_ORDER, serialized) }
         }
     }
 
@@ -190,8 +207,9 @@ class AppRepository(
     }
 
     /**
-     * Queries exact millisecond-accurate ACTIVITY_RESUMED events via UsageEvents (rather than coarse
-     * daily UsageStats buckets) so dismissed apps NEVER resurrect from background wakes or stale stats.
+     * Queries exact millisecond-accurate ACTIVITY_RESUMED events via UsageStatsManager
+     * (Zero-Accessibility architecture) so Open Applications orders recent apps cleanly without
+     * requiring AccessibilityService or resurrecting dismissed apps.
      */
     private suspend fun refreshOpenTasksInternal(allApps: List<MeeGoAppItem>) = withContext(Dispatchers.IO) {
         val primaryUser = Process.myUserHandle()
@@ -202,7 +220,7 @@ class AppRepository(
                 appByPkg[app.packageName] = app
             }
         }
-        val usageStatsManager = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+        val usageStatsManager = appContext.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
         val now = System.currentTimeMillis()
 
         val lastResumedByPkg = HashMap<String, Long>()
@@ -216,7 +234,7 @@ class AppRepository(
                 val type = event.eventType
                 if (type == UsageEvents.Event.ACTIVITY_RESUMED || type == legacyForeground) {
                     val pkg = event.packageName ?: continue
-                    if (pkg == context.packageName || !appByPkg.containsKey(pkg)) continue
+                    if (pkg == appContext.packageName || !appByPkg.containsKey(pkg)) continue
                     val prev = lastResumedByPkg[pkg] ?: 0L
                     if (event.timeStamp > prev) {
                         lastResumedByPkg[pkg] = event.timeStamp
@@ -261,15 +279,30 @@ class AppRepository(
         _openTasks.value = merged.values
             .sortedByDescending { it.lastUsedMillis }
             .take(MAX_OPEN_TASKS)
+            .toImmutableList()
     }
 
-    fun notifyPackageForegrounded(packageName: String) {
-        if (packageName.isBlank() || packageName == context.packageName) return
-        if (dismissedTaskTimestamps.remove(packageName) != null) {
-            persistDismissedTimestampsAsync()
-        }
-        val match = _apps.value.firstOrNull { it.packageName == packageName } ?: return
-        recordTaskLaunch(match)
+    /**
+     * Checks via UsageStatsManager whether a third-party app has recently come to the foreground.
+     */
+    fun detectRecentForegroundPackage(windowMs: Long = 10_000L): String? {
+        return runCatching {
+            val usm = appContext.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+                ?: return null
+            val now = System.currentTimeMillis()
+            val events = usm.queryEvents(now - windowMs, now) ?: return null
+            val ev = UsageEvents.Event()
+            var latestPkg: String? = null
+            var latestTs = 0L
+            while (events.hasNextEvent()) {
+                events.getNextEvent(ev)
+                if (ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED && ev.timeStamp >= latestTs) {
+                    latestTs = ev.timeStamp
+                    latestPkg = ev.packageName
+                }
+            }
+            latestPkg?.takeIf { it != appContext.packageName }
+        }.getOrNull()
     }
 
     fun launchApp(
@@ -296,7 +329,7 @@ class AppRepository(
             null
         }
         runCatching {
-            launcherApps.startMainActivity(app.componentName, app.userHandle, sourceBounds, optsBundle)
+            launcherApps?.startMainActivity(app.componentName, app.userHandle, sourceBounds, optsBundle)
         }
         recordTaskLaunch(app)
     }
@@ -311,9 +344,9 @@ class AppRepository(
             launchApp(match, sourceView, sourceBounds)
         } else {
             runCatching {
-                packageManager.getLaunchIntentForPackage(packageName)?.apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }?.let { context.startActivity(it) }
+                packageManager.getLaunchIntentForPackage(packageName)?.let {
+                    IntentLauncher.startActivitySafely(appContext, it)
+                }
             }
         }
     }
@@ -329,20 +362,17 @@ class AppRepository(
         )
         _openTasks.value = (listOf(newTask) + _openTasks.value.filterNot { it.packageName == app.packageName })
             .take(MAX_OPEN_TASKS)
+            .toImmutableList()
     }
 
     fun dismissTask(taskId: String) {
         val target = _openTasks.value.firstOrNull { it.id == taskId } ?: return
         dismissedTaskTimestamps[target.packageName] = System.currentTimeMillis() + DISMISS_GRACE_MS
-        _openTasks.value = _openTasks.value.filterNot { it.id == taskId }
-        TaskSnapshotCache.remove(target.packageName)
+        _openTasks.value = _openTasks.value.filterNot { it.id == taskId }.toImmutableList()
         MeeGoNotificationListener.stopMediaForPackage(target.packageName)
         persistDismissedTimestampsAsync()
         scope.launch(Dispatchers.IO) {
-            if (!ShizukuBridge.forceStopPackage(target.packageName)) {
-                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-                runCatching { am?.killBackgroundProcesses(target.packageName) }
-            }
+            ShizukuBridge.forceStopPackage(target.packageName)
         }
     }
 
@@ -351,17 +381,13 @@ class AppRepository(
         lastClearAllTimestamp = stamp
         val packages = _openTasks.value.map { it.packageName }
         packages.forEach { dismissedTaskTimestamps[it] = stamp }
-        _openTasks.value = emptyList()
-        TaskSnapshotCache.clear()
+        _openTasks.value = persistentListOf()
         packages.forEach { MeeGoNotificationListener.stopMediaForPackage(it) }
         persistDismissedTimestampsAsync()
         scope.launch(Dispatchers.IO) {
-            prefs.edit().putLong(KEY_LAST_CLEAR_ALL, stamp).apply()
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            prefs.edit { putLong(KEY_LAST_CLEAR_ALL, stamp) }
             packages.forEach { pkg ->
-                if (!ShizukuBridge.forceStopPackage(pkg)) {
-                    runCatching { am?.killBackgroundProcesses(pkg) }
-                }
+                ShizukuBridge.forceStopPackage(pkg)
             }
         }
     }
@@ -389,7 +415,7 @@ class AppRepository(
             .filter { it.value > cutoff }
             .joinToString("|") { "${it.key}=${it.value}" }
         scope.launch(Dispatchers.IO) {
-            prefs.edit().putString(KEY_DISMISSED_TASKS, snapshot).apply()
+            prefs.edit { putString(KEY_DISMISSED_TASKS, snapshot) }
         }
     }
 
@@ -397,7 +423,7 @@ class AppRepository(
         val intent = Intent(Intent.ACTION_DELETE).apply {
             data = Uri.fromParts("package", packageName, null)
         }
-        IntentLauncher.startActivitySafely(context, intent)
+        IntentLauncher.startActivitySafely(appContext, intent)
     }
 
     private fun formatAge(deltaMs: Long): String {

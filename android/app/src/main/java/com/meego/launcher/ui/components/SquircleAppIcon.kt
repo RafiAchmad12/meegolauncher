@@ -46,9 +46,9 @@ fun SquircleAppIcon(
     activityInfo: LauncherActivityInfo?,
     versionCode: Long,
     iconEngine: IconPackEngine,
+    modifier: Modifier = Modifier,
     precomputedKey: String = "",
     size: Dp = 64.dp,
-    modifier: Modifier = Modifier,
 ) {
     val cacheKey = precomputedKey.ifEmpty {
         if (activityInfo != null) {

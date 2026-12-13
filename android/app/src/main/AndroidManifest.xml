@@ -2,27 +2,35 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Launcher & App Discovery -->
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
-        tools:ignore="QueryAllPackagesPermission" />
-    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
-    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
-        tools:ignore="ProtectedPermissions" />
+    <!-- Launcher app discovery without requiring QUERY_ALL_PACKAGES -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <package android:name="moe.shizuku.manager" />
+    </queries>
 
-    <!-- Status Bar & Quick Toggles -->
-    <uses-permission android:name="android.permission.WRITE_SETTINGS"
+    <!-- Minimal permissions: zero dangerous runtime permissions, zero SYSTEM_ALERT_WINDOW -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission
+        android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
-    <!-- Optional Shizuku Privilege Bridge -->
+    <!-- Optional Knox-safe Shizuku bridge -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
     <application
         android:name=".MeeGoApplication"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@drawable/ic_launcher_meego"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.MeeGoHarmattan">
@@ -61,6 +69,7 @@
             </intent-filter>
         </service>
 
+        <!-- Optional global status bar service: zero accessibility events, zero screen capture -->
         <service
             android:name=".service.MeeGoSystemOverlayService"
             android:exported="true"
@@ -72,6 +81,18 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- One-tap Quick Settings tile to immediately disable optional AccessibilityService for banking apps -->
+        <service
+            android:name=".service.BankingSafeTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_banking_safe_tile"
+            android:label="@string/banking_safe_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
         </service>
 
         <provider

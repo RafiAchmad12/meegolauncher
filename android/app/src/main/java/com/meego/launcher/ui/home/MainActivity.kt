@@ -4,19 +4,21 @@ import android.app.AppOpsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.Process
 import android.provider.Settings
+import android.view.View
 import androidx.activity.ComponentActivity
-import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
@@ -48,19 +50,28 @@ class MainActivity : ComponentActivity() {
     private lateinit var systemController: SystemController
 
     private var requestedPane by mutableIntStateOf(1)
+    private var homeIntentGeneration by mutableIntStateOf(0)
     private var notificationAccessEnabled by mutableStateOf(false)
     private var accessibilityOverlayEnabled by mutableStateOf(false)
     private var usageAccessGranted by mutableStateOf(false)
     private var writeSettingsGranted by mutableStateOf(false)
     private var lockOnWakeEnabled by mutableStateOf(false)
-    private var edgeSwipeHomeEnabled by mutableStateOf(true)
+
+    private val gestureExclusionLayoutListener = View.OnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+        applyCarouselGestureExclusion(v)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        WindowCompat.setDecorFitsSystemWindows(window, false)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.BLACK),
+            navigationBarStyle = SystemBarStyle.dark(Color.BLACK),
+        )
+        window.decorView.filterTouchesWhenObscured = true
         hideSystemBars()
-        applyCarouselGestureExclusion()
+        window.decorView.addOnLayoutChangeListener(gestureExclusionLayoutListener)
+        window.decorView.post { applyCarouselGestureExclusion(window.decorView) }
 
         val app = MeeGoApplication.instance
         appRepository = app.appRepository
@@ -68,19 +79,11 @@ class MainActivity : ComponentActivity() {
         systemController = app.systemController
         requestedPane = intent?.getIntExtra("open_pane", 1) ?: 1
 
-        onBackPressedDispatcher.addCallback(
-            this,
-            object : OnBackPressedCallback(true) {
-                override fun handleOnBackPressed() {
-                    // Home launcher intentionally absorbs back presses like Nokia N9 Swipe UI.
-                }
-            },
-        )
-
         setContent {
             MeeGoTheme {
                 MeeGoHomeScreen(
                     initialPane = requestedPane,
+                    homeIntentGeneration = homeIntentGeneration,
                     appRepository = appRepository,
                     iconEngine = iconEngine,
                     systemController = systemController,
@@ -89,14 +92,14 @@ class MainActivity : ComponentActivity() {
                     usageAccessGranted = usageAccessGranted,
                     writeSettingsGranted = writeSettingsGranted,
                     lockScreenOnWakeEnabled = lockOnWakeEnabled,
-                    edgeSwipeHomeEnabled = edgeSwipeHomeEnabled,
                     onToggleLockScreenOnWake = { enabled ->
                         MeeGoPreferences.setLockOnWakeEnabled(this, enabled)
                         lockOnWakeEnabled = enabled
                     },
-                    onToggleEdgeSwipeHome = { enabled ->
-                        MeeGoPreferences.setEdgeSwipeHomeEnabled(this, enabled)
-                        edgeSwipeHomeEnabled = enabled
+                    onDisableAccessibilityNow = {
+                        MeeGoSystemOverlayService.enterBankingSafeMode(this)
+                        accessibilityOverlayEnabled = false
+                        refreshSystemIntegrationFlagsAsync()
                     },
                 )
             }
@@ -107,6 +110,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         requestedPane = intent.getIntExtra("open_pane", 1)
+        homeIntentGeneration++
     }
 
     override fun onResume() {
@@ -114,6 +118,7 @@ class MainActivity : ComponentActivity() {
         _isForeground.value = true
         hideSystemBars()
         refreshSystemIntegrationFlagsAsync()
+        systemController.refreshSnapshotAsync()
         appRepository.refreshOpenTasks()
     }
 
@@ -128,12 +133,13 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        window.decorView.removeOnLayoutChangeListener(gestureExclusionLayoutListener)
         super.onDestroy()
     }
 
     /**
-     * Keep One UI system bars hidden across all launcher states; MainActivity draws its own
-     * pinned MeeGo Status Bar and in-tree Status Menu inside the single Activity window.
+     * Keep One UI system bars hidden across all launcher states; MainActivity renders its own
+     * pinned MeeGo Status Bar and in-tree Status Menu natively inside the Compose hierarchy.
      */
     private fun hideSystemBars() {
         val controller = WindowInsetsControllerCompat(window, window.decorView)
@@ -145,57 +151,53 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Exclude a 200dp vertical band on left and right edges so Android's back-swipe
-     * never intercepts horizontal 3-pane carousel swipes (Section 8.3).
+     * Exclude a 200dp middle vertical band on left and right edges so One UI's edge-back gesture
+     * never hijacks 3-pane carousel swipes, while keeping the bottom edge clear for One UI Home swipe.
      */
-    private fun applyCarouselGestureExclusion() {
-        val decor = window.decorView
-        decor.post {
-            val w = decor.width
-            val h = decor.height
-            if (w <= 0 || h <= 0) return@post
-            val density = resources.displayMetrics.density
-            val edgeWidth = (36 * density).toInt()
-            val bandHeight = (200 * density).toInt().coerceAtMost(h)
-            val top = ((h - bandHeight) / 2).coerceAtLeast(0)
-            val bottom = (top + bandHeight).coerceAtMost(h)
-            ViewCompat.setSystemGestureExclusionRects(
-                decor,
-                listOf(
-                    Rect(0, top, edgeWidth, bottom),
-                    Rect(w - edgeWidth, top, w, bottom),
-                ),
-            )
-        }
+    private fun applyCarouselGestureExclusion(decor: View) {
+        val w = decor.width
+        val h = decor.height
+        if (w <= 0 || h <= 0) return
+        val density = resources.displayMetrics.density
+        val edgeWidth = (36 * density).toInt()
+        val bandHeight = (200 * density).toInt().coerceAtMost(h)
+        val top = ((h - bandHeight) / 2).coerceAtLeast(0)
+        val bottom = (top + bandHeight).coerceAtMost(h)
+        ViewCompat.setSystemGestureExclusionRects(
+            decor,
+            listOf(
+                Rect(0, top, edgeWidth, bottom),
+                Rect(w - edgeWidth, top, w, bottom),
+            ),
+        )
     }
 
     private fun refreshSystemIntegrationFlagsAsync() {
         lifecycleScope.launch(Dispatchers.IO) {
-            val enabledNotifs = Settings.Secure.getString(
-                contentResolver,
-                "enabled_notification_listeners",
-            ).orEmpty()
+            val enabledNotifs = runCatching {
+                Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
+            }.getOrNull().orEmpty()
             val notifComponent = ComponentName(this@MainActivity, MeeGoNotificationListener::class.java).flattenToString()
             val notifOk = enabledNotifs.contains(notifComponent)
 
-            val enabledA11y = Settings.Secure.getString(
-                contentResolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-            ).orEmpty()
+            val enabledA11y = runCatching {
+                Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+            }.getOrNull().orEmpty()
             val a11yComponent = ComponentName(this@MainActivity, MeeGoSystemOverlayService::class.java).flattenToString()
-            val a11yOk = enabledA11y.contains(a11yComponent)
+            val a11yOk = enabledA11y.contains(a11yComponent) || MeeGoSystemOverlayService.isServiceActive.value
 
-            val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-            @Suppress("DEPRECATION")
-            val mode = appOps.unsafeCheckOpNoThrow(
-                AppOpsManager.OPSTR_GET_USAGE_STATS,
-                Process.myUid(),
-                packageName,
-            )
-            val usageOk = mode == AppOpsManager.MODE_ALLOWED
-            val writeOk = Settings.System.canWrite(this@MainActivity)
+            val usageOk = runCatching {
+                val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+                @Suppress("DEPRECATION")
+                appOps.unsafeCheckOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    packageName,
+                ) == AppOpsManager.MODE_ALLOWED
+            }.getOrDefault(false)
+
+            val writeOk = runCatching { Settings.System.canWrite(this@MainActivity) }.getOrDefault(false)
             val lockWake = MeeGoPreferences.isLockOnWakeEnabled(this@MainActivity)
-            val edgeHome = MeeGoPreferences.isEdgeSwipeHomeEnabled(this@MainActivity)
             ShizukuBridge.refreshStatus()
 
             withContext(Dispatchers.Main.immediate) {
@@ -204,7 +206,6 @@ class MainActivity : ComponentActivity() {
                 usageAccessGranted = usageOk
                 writeSettingsGranted = writeOk
                 lockOnWakeEnabled = lockWake
-                edgeSwipeHomeEnabled = edgeHome
             }
         }
     }

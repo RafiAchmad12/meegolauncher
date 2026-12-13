@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
@@ -49,7 +50,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -62,7 +62,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -84,28 +83,27 @@ import com.meego.launcher.domain.model.MeeGoNotificationItem
 import com.meego.launcher.domain.model.OpenAppTask
 import com.meego.launcher.engine.IconPackEngine
 import com.meego.launcher.engine.IntentLauncher
-import com.meego.launcher.engine.TaskSnapshotCache
 import com.meego.launcher.ui.components.HarmattanGridScrollbar
 import com.meego.launcher.ui.components.SquircleAppIcon
 import com.meego.launcher.ui.theme.MeeGoColors
 import com.meego.launcher.ui.theme.MeeGoMotion
 import com.meego.launcher.ui.theme.MeeGoTypography
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * View 3: True Edge-to-Edge Nokia N9 Open Applications Switcher (Walkthrough 03:56–04:12).
- * - Tight 2x2 / 3x3 edge-to-edge live app windows (6.dp gutters) at exact phone screen aspect ratio.
- * - Zero redundant icon+label footers and zero permanent X clutter during normal browsing.
- * - Long-press any card to enter Close Mode (red X badges + bottom "Close all" 20ms cascade & "Done").
- * - Effortless vertical scrolling with zero accidental flicks; clip-reveal spatial resume on tap.
+ * View 3: Banking-Safe Zero-Accessibility Nokia N9 Open Applications Switcher.
+ * - Powered purely by UsageStatsManager (PACKAGE_USAGE_STATS), Palette-tinted squircle cards,
+ *   live MediaSession artwork, and NotificationListenerService snippets (zero Accessibility/screen capture).
+ * - Tight 2x2 / 3x3 edge-to-edge grid with 2-finger pinch morph and long-press Close Mode.
  */
 @Composable
 fun OpenAppsPane(
     isActivePane: Boolean,
-    tasks: List<OpenAppTask>,
-    notifications: List<MeeGoNotificationItem>,
+    tasks: ImmutableList<OpenAppTask>,
+    notifications: ImmutableList<MeeGoNotificationItem>,
     mediaState: MediaPlaybackState?,
     appRepository: AppRepository,
     iconEngine: IconPackEngine,
@@ -123,12 +121,15 @@ fun OpenAppsPane(
     val gridScrollable by remember {
         derivedStateOf { gridState.canScrollForward || gridState.canScrollBackward }
     }
-    val snapshotRevision by TaskSnapshotCache.revision.collectAsState()
 
     val trueScreenAspectRatio = remember(context) {
         val dm = context.resources.displayMetrics
         (dm.widthPixels.toFloat() / dm.heightPixels.toFloat().coerceAtLeast(1f))
             .coerceIn(0.40f, 0.75f)
+    }
+
+    BackHandler(enabled = isActivePane && closeMode) {
+        closeMode = false
     }
 
     LaunchedEffect(isActivePane) {
@@ -141,7 +142,7 @@ fun OpenAppsPane(
 
     LaunchedEffect(closingAllCascade) {
         if (closingAllCascade) {
-            delay((tasks.size * 20L) + 240L)
+            delay((tasks.size * 20L) + 220L)
             onClearAll()
             closingAllCascade = false
             closeMode = false
@@ -195,7 +196,7 @@ fun OpenAppsPane(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     BasicText(
-                        text = "Grant Usage Access for live app cards",
+                        text = "Grant Usage Access for recent open apps",
                         style = MeeGoTypography.CardBody.copy(color = MeeGoColors.InkPrimary),
                         modifier = Modifier.weight(1f),
                     )
@@ -250,11 +251,8 @@ fun OpenAppsPane(
                             val activeMedia = remember(mediaState, task.packageName) {
                                 mediaState?.takeIf { it.packageName == task.packageName }
                             }
-                            val snapshot = remember(task.packageName, snapshotRevision) {
-                                TaskSnapshotCache[task.packageName]
-                            }
 
-                            EdgeToEdgeTaskCard(
+                            HarmattanTaskCard(
                                 task = task,
                                 cardIndex = idx,
                                 closeMode = closeMode,
@@ -263,7 +261,6 @@ fun OpenAppsPane(
                                 isMostRecent = idx == 0,
                                 compact = columns == 3,
                                 allowDirectFlick = closeMode || !gridScrollable,
-                                snapshot = snapshot,
                                 latestNotif = latestNotif,
                                 activeMedia = activeMedia,
                                 appRepository = appRepository,
@@ -336,7 +333,7 @@ fun OpenAppsPane(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun EdgeToEdgeTaskCard(
+private fun HarmattanTaskCard(
     task: OpenAppTask,
     cardIndex: Int,
     closeMode: Boolean,
@@ -345,7 +342,6 @@ private fun EdgeToEdgeTaskCard(
     isMostRecent: Boolean,
     compact: Boolean,
     allowDirectFlick: Boolean,
-    snapshot: ImageBitmap?,
     latestNotif: MeeGoNotificationItem?,
     activeMedia: MediaPlaybackState?,
     appRepository: AppRepository,
@@ -388,12 +384,12 @@ private fun EdgeToEdgeTaskCard(
             launch {
                 dragY.animateTo(
                     cascadeOffsetPx,
-                    tween(220, easing = MeeGoMotion.MeeGoDecelerateEasing),
+                    tween(200, easing = MeeGoMotion.MeeGoDecelerateEasing),
                 )
             }
             cascadeAlpha.animateTo(
                 0f,
-                tween(220, easing = MeeGoMotion.MeeGoDecelerateEasing),
+                tween(200, easing = MeeGoMotion.MeeGoDecelerateEasing),
             )
         }
     }
@@ -409,7 +405,7 @@ private fun EdgeToEdgeTaskCard(
         iconEngine.getCachedCardTint(task.packageName) ?: Color(0xFF14181F)
     }
     val tintBottom = Color(0xFF090A0C)
-    val cardShape = RoundedCornerShape(8.dp)
+    val cardShape = RoundedCornerShape(10.dp)
 
     Box(
         modifier = modifier
@@ -490,132 +486,120 @@ private fun EdgeToEdgeTaskCard(
                 onLongClick = onEnterCloseMode,
             ),
     ) {
-        if (snapshot != null) {
-            // Pure full-bleed live N9 app window snapshot (zero text/scrim clutter in normal mode)
-            Image(
-                bitmap = snapshot,
-                contentDescription = task.appName,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(if (compact) 7.dp else 12.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            BasicText(
+                text = task.appName,
+                style = MeeGoTypography.NotificationTitle.copy(fontSize = if (compact) 10.5.sp else 13.sp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-        } else {
-            // Automatic Fallback for FLAG_SECURE / uncaptured apps
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(if (compact) 7.dp else 12.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                BasicText(
-                    text = task.appName,
-                    style = MeeGoTypography.NotificationTitle.copy(fontSize = if (compact) 10.5.sp else 13.sp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
 
-                when {
-                    activeMedia != null -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                                .padding(vertical = 8.dp),
-                            verticalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            activeMedia.albumArt?.let { art ->
-                                val artImage = remember(art) { art.asImageBitmap() }
-                                Image(
-                                    bitmap = artImage,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(6.dp)),
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            BasicText(
-                                text = activeMedia.title,
-                                style = MeeGoTypography.NotificationTitle.copy(fontSize = 11.5.sp),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            BasicText(
-                                text = if (activeMedia.isPlaying) "Playing · ${activeMedia.artist}" else "Paused",
-                                style = MeeGoTypography.CardBody.copy(fontSize = 10.sp),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+            when {
+                activeMedia != null -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(vertical = 8.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        activeMedia.albumArt?.let { art ->
+                            val artImage = remember(art) { art.asImageBitmap() }
+                            Image(
+                                bitmap = artImage,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(6.dp)),
                             )
                         }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        BasicText(
+                            text = activeMedia.title,
+                            style = MeeGoTypography.NotificationTitle.copy(fontSize = 11.5.sp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        BasicText(
+                            text = if (activeMedia.isPlaying) "Playing · ${activeMedia.artist}" else "Paused",
+                            style = MeeGoTypography.CardBody.copy(fontSize = 10.sp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
+                }
 
-                    latestNotif != null -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                                .padding(vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            BasicText(
-                                text = latestNotif.title,
-                                style = MeeGoTypography.NotificationTitle.copy(fontSize = if (compact) 10.sp else 12.sp),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            BasicText(
-                                text = latestNotif.body,
-                                style = MeeGoTypography.NotificationBody.copy(
-                                    fontSize = if (compact) 9.5.sp else 11.sp,
-                                    color = Color(0xFFD0D0D0),
-                                ),
-                                maxLines = if (compact) 3 else 5,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            latestNotif.pictureBitmap?.let { pic ->
-                                val picImage = remember(pic) { pic.asImageBitmap() }
-                                Image(
-                                    bitmap = picImage,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(6.dp)),
-                                )
-                            }
-                        }
-                    }
-
-                    else -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            SquircleAppIcon(
-                                activityInfo = activityInfo,
-                                versionCode = matchingApp?.versionCode ?: 1L,
-                                iconEngine = iconEngine,
-                                precomputedKey = matchingApp?.iconCacheKey.orEmpty(),
-                                size = if (compact) 36.dp else 56.dp,
+                latestNotif != null -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        BasicText(
+                            text = latestNotif.title,
+                            style = MeeGoTypography.NotificationTitle.copy(fontSize = if (compact) 10.sp else 12.sp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        BasicText(
+                            text = latestNotif.body,
+                            style = MeeGoTypography.NotificationBody.copy(
+                                fontSize = if (compact) 9.5.sp else 11.sp,
+                                color = Color(0xFFD0D0D0),
+                            ),
+                            maxLines = if (compact) 3 else 5,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        latestNotif.pictureBitmap?.let { pic ->
+                            val picImage = remember(pic) { pic.asImageBitmap() }
+                            Image(
+                                bitmap = picImage,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(6.dp)),
                             )
                         }
                     }
                 }
 
-                BasicText(
-                    text = task.lastActiveLabel,
-                    style = MeeGoTypography.CardBody.copy(fontSize = 10.sp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                else -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        SquircleAppIcon(
+                            activityInfo = activityInfo,
+                            versionCode = matchingApp?.versionCode ?: 1L,
+                            iconEngine = iconEngine,
+                            precomputedKey = matchingApp?.iconCacheKey.orEmpty(),
+                            size = if (compact) 36.dp else 56.dp,
+                        )
+                    }
+                }
             }
+
+            BasicText(
+                text = task.lastActiveLabel,
+                style = MeeGoTypography.CardBody.copy(fontSize = 10.sp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
 
-        // Red X Close Badge ONLY in Close Mode (clean N9 multitasking look!)
         if (closeMode) {
             Box(
                 modifier = Modifier

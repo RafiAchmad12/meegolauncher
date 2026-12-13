@@ -77,9 +77,8 @@ import com.meego.launcher.ui.components.HarmattanListScrollbar
 import com.meego.launcher.ui.components.SquircleShape
 import com.meego.launcher.ui.theme.MeeGoColors
 import com.meego.launcher.ui.theme.MeeGoTypography
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.delay
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 /**
@@ -90,11 +89,12 @@ import java.util.Locale
  */
 @Composable
 fun EventsPane(
-    notifications: List<MeeGoNotificationItem>,
+    dayHeaderText: String,
+    fullDateText: String,
+    notifications: ImmutableList<MeeGoNotificationItem>,
     mediaState: MediaPlaybackState?,
     appRepository: AppRepository,
     notificationAccessEnabled: Boolean,
-    accessibilityOverlayEnabled: Boolean,
     onOpenSettings: () -> Unit,
     onDismissNotification: (String) -> Unit,
     onClearAll: () -> Unit,
@@ -102,17 +102,7 @@ fun EventsPane(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
-    var now by remember { mutableStateOf(Date()) }
     var ongoingExpanded by remember { mutableStateOf(false) }
-    val dayFormat = remember { SimpleDateFormat("EEEE", Locale.getDefault()) }
-    val fullDateFormat = remember { SimpleDateFormat("d MMMM yyyy", Locale.getDefault()) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            now = Date()
-            delay(30_000L)
-        }
-    }
 
     val ongoingNotifications = remember(notifications) { notifications.filter { it.isOngoing } }
     val realNotifications = remember(notifications) { notifications.filterNot { it.isOngoing } }
@@ -143,7 +133,7 @@ fun EventsPane(
                             .clickable(onClick = onOpenSettings),
                     ) {
                         BasicText(
-                            text = dayFormat.format(now),
+                            text = dayHeaderText,
                             style = MeeGoTypography.SectionHeader.copy(
                                 fontSize = 28.sp,
                                 lineHeight = 32.sp,
@@ -151,7 +141,7 @@ fun EventsPane(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         BasicText(
-                            text = fullDateFormat.format(now),
+                            text = fullDateText,
                             style = MeeGoTypography.NotificationBody.copy(color = MeeGoColors.InkSecondary),
                         )
                     }
@@ -179,27 +169,17 @@ fun EventsPane(
                 )
             }
 
-            if (!notificationAccessEnabled || !accessibilityOverlayEnabled) {
+            if (!notificationAccessEnabled) {
                 item(key = "setup_prompts") {
                     Column(
                         modifier = Modifier.padding(vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (!notificationAccessEnabled) {
-                            BorderlessPromptRow("Enable Notification & Media Access") {
-                                IntentLauncher.startActivitySafely(
-                                    context,
-                                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
-                                )
-                            }
-                        }
-                        if (!accessibilityOverlayEnabled) {
-                            BorderlessPromptRow("Enable MeeGo Status Bar Overlay") {
-                                IntentLauncher.startActivitySafely(
-                                    context,
-                                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
-                                )
-                            }
+                        BorderlessPromptRow("Enable Notification & Media Access") {
+                            IntentLauncher.startActivitySafely(
+                                context,
+                                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
+                            )
                         }
                     }
                 }

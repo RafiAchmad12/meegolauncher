@@ -4,9 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,9 +29,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.edit
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.meego.launcher.engine.IntentLauncher
 import com.meego.launcher.engine.ShizukuBridge
 import com.meego.launcher.engine.ShizukuStatus
+import com.meego.launcher.service.MeeGoSystemOverlayService
 import com.meego.launcher.ui.lock.MeeGoLockActivity
 import com.meego.launcher.ui.theme.MeeGoColors
 import com.meego.launcher.ui.theme.MeeGoTypography
@@ -50,14 +49,15 @@ fun HarmattanSettingsOverlay(
     usageAccessGranted: Boolean,
     writeSettingsGranted: Boolean,
     lockScreenOnWakeEnabled: Boolean,
-    edgeSwipeHomeEnabled: Boolean,
     onToggleLockScreenOnWake: (Boolean) -> Unit,
-    onToggleEdgeSwipeHome: (Boolean) -> Unit,
+    onDisableAccessibilityNow: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val shizukuStatus by ShizukuBridge.status.collectAsState()
+    val shizukuStatus by ShizukuBridge.status.collectAsStateWithLifecycle()
+    val overlayServiceRunning by MeeGoSystemOverlayService.isServiceActive.collectAsStateWithLifecycle()
+    val a11yActive = accessibilityOverlayEnabled || overlayServiceRunning
 
     Box(
         modifier = modifier
@@ -93,11 +93,48 @@ fun HarmattanSettingsOverlay(
                 )
             }
 
+            BasicText("Banking-Safe Security", style = MeeGoTypography.SectionLabel)
+
+            SettingActionRow(
+                title = "Banking Safe Mode (Zero Accessibility)",
+                subtitle = if (a11yActive) {
+                    "Tap to immediately revoke AccessibilityService via disableSelf() for banking apps"
+                } else {
+                    "Active · Zero accessibility bindings, zero overlays over third-party apps"
+                },
+                badge = if (a11yActive) "Disable Now" else "Safe",
+                active = !a11yActive,
+                alert = a11yActive,
+                onClick = {
+                    if (a11yActive) {
+                        onDisableAccessibilityNow()
+                    }
+                },
+            )
+
+            SettingActionRow(
+                title = "Optional Global Status Bar (Disable for Banking Apps)",
+                subtitle = if (a11yActive) {
+                    "Enabled · Keep OFF if banking/e-wallet apps check AccessibilityService"
+                } else {
+                    "Disabled (Recommended) · Launcher renders its own status bar natively"
+                },
+                badge = if (a11yActive) "Enabled" else "Off",
+                active = false,
+                onClick = {
+                    IntentLauncher.startActivitySafely(
+                        context,
+                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                    )
+                },
+            )
+
+            Spacer(modifier = Modifier.height(2.dp))
             BasicText("MeeGo Experience", style = MeeGoTypography.SectionLabel)
 
             SettingActionRow(
                 title = "Preview N9 Lock / Glance Screen",
-                subtitle = "Double-tap for Glance · Swipe any edge to unlock",
+                subtitle = "Double-tap for Glance · Swipe edge to unlock · Pull up for shortcuts",
                 badge = "Launch",
                 active = true,
                 onClick = {
@@ -114,22 +151,14 @@ fun HarmattanSettingsOverlay(
 
             SettingActionRow(
                 title = "MeeGo Glance on Screen Wake",
-                subtitle = if (accessibilityOverlayEnabled) {
-                    "Shows N9 Glance screen when screen turns on"
+                subtitle = if (a11yActive) {
+                    "Pre-stages N9 Lock Screen on display off"
                 } else {
-                    "Requires Status Bar Overlay service enabled"
+                    "Requires Optional Global Status Bar service enabled"
                 },
                 badge = if (lockScreenOnWakeEnabled) "ON" else "OFF",
                 active = lockScreenOnWakeEnabled,
                 onClick = { onToggleLockScreenOnWake(!lockScreenOnWakeEnabled) },
-            )
-
-            SettingActionRow(
-                title = "N9 Side-Edge Swipe to Home",
-                subtitle = "Swipe inward from left/right bezel inside apps to minimize & snapshot",
-                badge = if (edgeSwipeHomeEnabled) "ON" else "OFF",
-                active = edgeSwipeHomeEnabled,
-                onClick = { onToggleEdgeSwipeHome(!edgeSwipeHomeEnabled) },
             )
 
             Spacer(modifier = Modifier.height(2.dp))
@@ -150,7 +179,7 @@ fun HarmattanSettingsOverlay(
 
             SettingActionRow(
                 title = "Notification & Media Feed",
-                subtitle = "Powers Events pane, direct-reply & media card",
+                subtitle = "Powers Events pane, direct-reply & media card (Banking-Safe)",
                 badge = if (notificationAccessEnabled) "Active" else "Enable",
                 active = notificationAccessEnabled,
                 onClick = {
@@ -162,21 +191,8 @@ fun HarmattanSettingsOverlay(
             )
 
             SettingActionRow(
-                title = "Status Bar & Curtain Overlay",
-                subtitle = "0% idle CPU overlay for other apps",
-                badge = if (accessibilityOverlayEnabled) "Active" else "Enable",
-                active = accessibilityOverlayEnabled,
-                onClick = {
-                    IntentLauncher.startActivitySafely(
-                        context,
-                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
-                    )
-                },
-            )
-
-            SettingActionRow(
                 title = "Usage Access (Open Apps)",
-                subtitle = "Shows recent running apps in Pane 2",
+                subtitle = "Shows recent running apps in Pane 3 without Accessibility",
                 badge = if (usageAccessGranted) "Active" else "Enable",
                 active = usageAccessGranted,
                 onClick = {
@@ -189,7 +205,7 @@ fun HarmattanSettingsOverlay(
 
             SettingActionRow(
                 title = "Brightness Control",
-                subtitle = "Allows Status Menu slider to adjust brightness",
+                subtitle = "Allows Status Menu slider to adjust screen brightness",
                 badge = if (writeSettingsGranted) "Active" else "Allow",
                 active = writeSettingsGranted,
                 onClick = {
@@ -248,6 +264,7 @@ private fun SettingActionRow(
     subtitle: String,
     badge: String,
     active: Boolean,
+    alert: Boolean = false,
     onClick: () -> Unit,
 ) {
     Row(
@@ -255,7 +272,11 @@ private fun SettingActionRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(MeeGoColors.CardElevated)
-            .border(1.dp, MeeGoColors.DividerHairline, RoundedCornerShape(12.dp))
+            .border(
+                1.dp,
+                if (alert) MeeGoColors.AlertCrimson else MeeGoColors.DividerHairline,
+                RoundedCornerShape(12.dp),
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -269,7 +290,13 @@ private fun SettingActionRow(
             modifier = Modifier
                 .padding(start = 8.dp)
                 .clip(RoundedCornerShape(99.dp))
-                .background(if (active) MeeGoColors.NokiaMeeGoBlue else Color(0xFF262626))
+                .background(
+                    when {
+                        alert -> MeeGoColors.AlertCrimson
+                        active -> MeeGoColors.NokiaMeeGoBlue
+                        else -> Color(0xFF262626)
+                    },
+                )
                 .padding(horizontal = 10.dp, vertical = 4.dp),
         ) {
             BasicText(badge, style = MeeGoTypography.AppLabel.copy(fontSize = 11.sp))
@@ -280,34 +307,14 @@ private fun SettingActionRow(
 object MeeGoPreferences {
     private const val PREFS_NAME = "meego_launcher_prefs"
     private const val KEY_LOCK_ON_WAKE = "lock_on_wake"
-    private const val KEY_EDGE_SWIPE_HOME = "edge_swipe_home"
-
-    private val _edgeSwipeEnabled = MutableStateFlow(true)
-    val edgeSwipeEnabled: StateFlow<Boolean> = _edgeSwipeEnabled.asStateFlow()
 
     fun isLockOnWakeEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_LOCK_ON_WAKE, false)
 
     fun setLockOnWakeEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_LOCK_ON_WAKE, enabled)
-            .apply()
-    }
-
-    fun isEdgeSwipeHomeEnabled(context: Context): Boolean {
-        val value = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_EDGE_SWIPE_HOME, true)
-        _edgeSwipeEnabled.value = value
-        return value
-    }
-
-    fun setEdgeSwipeHomeEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_EDGE_SWIPE_HOME, enabled)
-            .apply()
-        _edgeSwipeEnabled.value = enabled
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            putBoolean(KEY_LOCK_ON_WAKE, enabled)
+        }
     }
 }

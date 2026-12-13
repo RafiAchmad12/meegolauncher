@@ -5,6 +5,8 @@ import android.content.ComponentName
 import android.graphics.Bitmap
 import android.os.UserHandle
 import androidx.compose.runtime.Immutable
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 
 @Immutable
 data class MeeGoAppItem(
@@ -46,8 +48,8 @@ data class MeeGoNotificationItem(
     val appIconBitmap: Bitmap? = null,
     val avatarBitmap: Bitmap? = null,
     val pictureBitmap: Bitmap? = null,
-    val replies: List<String> = emptyList(),
-    val actions: List<NotificationActionItem> = emptyList(),
+    val replies: ImmutableList<String> = persistentListOf(),
+    val actions: ImmutableList<NotificationActionItem> = persistentListOf(),
 )
 
 @Immutable
@@ -87,4 +89,17 @@ data class QuickSettingsState(
     val mobileDataActive: Boolean = false,
     val bluetoothEnabled: Boolean = false,
     val brightnessPercent: Int = 80,
+)
+
+@Immutable
+data class SystemStatusState(
+    val clockText: String = "",
+    val dayHeaderText: String = "",
+    val fullDateText: String = "",
+    val lockDateText: String = "",
+    val batteryPct: Int = 100,
+    val isCharging: Boolean = false,
+    val quickState: QuickSettingsState = QuickSettingsState(),
+    val volumePercent: Int = 60,
+    val minuteTick: Int = 0,
 )

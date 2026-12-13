@@ -5,12 +5,15 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -40,13 +43,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,7 +70,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.meego.launcher.MeeGoApplication
@@ -85,16 +87,10 @@ import com.meego.launcher.ui.theme.MeeGoColors
 import com.meego.launcher.ui.theme.MeeGoMotion
 import com.meego.launcher.ui.theme.MeeGoTheme
 import com.meego.launcher.ui.theme.MeeGoTypography
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -132,11 +128,13 @@ class MeeGoLockActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         disableWindowAnimations()
 
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true)
-            setTurnScreenOn(false)
-        }
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
+        )
+        window.decorView.filterTouchesWhenObscured = true
+        setShowWhenLocked(true)
+        setTurnScreenOn(false)
         hideSystemBars()
 
         isPreview = intent?.getBooleanExtra(EXTRA_IS_PREVIEW, false) == true
@@ -305,18 +303,12 @@ private fun HarmattanBokehLockScreen(
     val sheetX = remember { Animatable(0f) }
     val sheetY = remember { Animatable(0f) }
 
-    var now by remember { mutableStateOf(Date()) }
-    var batteryPct by remember { mutableIntStateOf(100) }
-    var minuteTick by remember { mutableIntStateOf(0) }
-
-    val apps by appRepository.apps.collectAsState()
-    val allNotifications by MeeGoNotificationListener.notifications.collectAsState()
+    val statusState by systemController.statusState.collectAsStateWithLifecycle()
+    val apps by appRepository.apps.collectAsStateWithLifecycle()
+    val allNotifications by MeeGoNotificationListener.notifications.collectAsStateWithLifecycle()
     val visibleNotifs = remember(allNotifications) {
         allNotifications.filter { !it.isOngoing }.take(3)
     }
-
-    val clockFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
-    val dateFormat = remember { SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()) }
 
     // Always reset gestures & sheet offsets on display wake / onResume so it is never stuck
     LaunchedEffect(resetGeneration) {
@@ -324,21 +316,11 @@ private fun HarmattanBokehLockScreen(
         glanceOnly = false
         sheetX.snapTo(0f)
         sheetY.snapTo(0f)
-        now = Date()
-        batteryPct = withContext(Dispatchers.IO) { systemController.readBatteryPercent() }
+        systemController.refreshSnapshotAsync()
     }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            now = Date()
-            batteryPct = withContext(Dispatchers.IO) { systemController.readBatteryPercent() }
-            minuteTick++
-            delay(60_000L)
-        }
-    }
-
-    val burnInOffsetX = if (glanceOnly) ((minuteTick % 5) - 2) * 3 else 0
-    val burnInOffsetY = if (glanceOnly) (((minuteTick / 5) % 5) - 2) * 3 else 0
+    val burnInOffsetX = if (glanceOnly) ((statusState.minuteTick % 5) - 2) * 3 else 0
+    val burnInOffsetY = if (glanceOnly) (((statusState.minuteTick / 5) % 5) - 2) * 3 else 0
 
     // Resolve 4 iconic N9 shortcuts (Phone, Camera, Browser, Messages) for the hidden bottom shelf
     val shortcuts = remember(apps) {
@@ -519,14 +501,14 @@ private fun HarmattanBokehLockScreen(
                     .padding(start = 26.dp, end = 26.dp, top = 46.dp),
             ) {
                 BasicText(
-                    text = clockFormat.format(now),
+                    text = statusState.clockText,
                     style = MeeGoTypography.ClockGlance.copy(
                         color = if (glanceOnly) Color(0xB3FFFFFF) else MeeGoColors.InkPrimary,
                     ),
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 BasicText(
-                    text = dateFormat.format(now),
+                    text = statusState.lockDateText,
                     style = MeeGoTypography.SectionHeader.copy(
                         fontSize = 18.sp,
                         color = if (glanceOnly) MeeGoColors.InkMuted else Color(0xD9FFFFFF),
@@ -546,7 +528,7 @@ private fun HarmattanBokehLockScreen(
                             ),
                     )
                     BasicText(
-                        text = "$batteryPct% · ${allNotifications.count { !it.isOngoing }} events",
+                        text = "${statusState.batteryPct}% · ${allNotifications.count { !it.isOngoing }} events",
                         style = MeeGoTypography.CardBody.copy(
                             color = if (glanceOnly) MeeGoColors.InkMuted else Color(0xB3FFFFFF),
                         ),

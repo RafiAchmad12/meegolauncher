@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import android.graphics.Rect
 import android.view.HapticFeedbackConstants
 import android.view.View
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -97,6 +98,8 @@ import com.meego.launcher.ui.components.SquircleShape
 import com.meego.launcher.ui.theme.MeeGoColors
 import com.meego.launcher.ui.theme.MeeGoMotion
 import com.meego.launcher.ui.theme.MeeGoTypography
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
@@ -112,8 +115,8 @@ import kotlin.math.sin
 @Composable
 fun ApplicationsPane(
     isActivePane: Boolean,
-    apps: List<MeeGoAppItem>,
-    unreadCounts: Map<String, Int>,
+    apps: ImmutableList<MeeGoAppItem>,
+    unreadCounts: ImmutableMap<String, Int>,
     appRepository: AppRepository,
     iconEngine: IconPackEngine,
     onLaunchApp: (MeeGoAppItem, View?, Rect?) -> Unit,
@@ -145,6 +148,19 @@ fun ApplicationsPane(
         } else {
             imeWasVisibleDuringSearch = false
             focusManager.clearFocus(force = true)
+        }
+    }
+
+    // Exit Rearrange Mode & Search cleanly on Back press
+    BackHandler(enabled = isActivePane && (searchVisible || rearrangeMode)) {
+        if (searchVisible) {
+            searchQuery = ""
+            searchVisible = false
+            focusManager.clearFocus(force = true)
+        } else if (rearrangeMode) {
+            draggingAppId = null
+            dragTranslation = Offset.Zero
+            rearrangeMode = false
         }
     }
 

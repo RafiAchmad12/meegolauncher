@@ -24,12 +24,17 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.LruCache
 import android.view.KeyEvent
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
 import com.meego.launcher.MeeGoApplication
 import com.meego.launcher.domain.model.MediaPlaybackState
 import com.meego.launcher.domain.model.MeeGoNotificationItem
 import com.meego.launcher.domain.model.NotificationActionItem
 import com.meego.launcher.engine.IconPackEngine
 import com.meego.launcher.engine.IntentLauncher
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,8 +66,8 @@ class MeeGoNotificationListener : NotificationListenerService() {
         private const val SYNC_DEBOUNCE_MS = 90L
         private const val SYSTEM_UI_PACKAGE = "com.android.systemui"
 
-        private val _notifications = MutableStateFlow<List<MeeGoNotificationItem>>(emptyList())
-        val notifications: StateFlow<List<MeeGoNotificationItem>> = _notifications.asStateFlow()
+        private val _notifications = MutableStateFlow<ImmutableList<MeeGoNotificationItem>>(persistentListOf())
+        val notifications: StateFlow<ImmutableList<MeeGoNotificationItem>> = _notifications.asStateFlow()
 
         private val _mediaState = MutableStateFlow<MediaPlaybackState?>(null)
         val mediaState: StateFlow<MediaPlaybackState?> = _mediaState.asStateFlow()
@@ -97,7 +102,7 @@ class MeeGoNotificationListener : NotificationListenerService() {
 
         fun dismissNotification(key: String) {
             dismissedTombstones[key] = System.currentTimeMillis() + DISMISS_TOMBSTONE_MS
-            _notifications.value = _notifications.value.filterNot { it.key == key }
+            _notifications.value = _notifications.value.filterNot { it.key == key }.toImmutableList()
             replyActions.remove(key)
             instance?.runCatching { cancelNotification(key) }
         }
@@ -110,7 +115,7 @@ class MeeGoNotificationListener : NotificationListenerService() {
                 replyActions.remove(item.key)
                 instance?.runCatching { cancelNotification(item.key) }
             }
-            _notifications.value = _notifications.value.filter { it.isOngoing || it.isUrgentPrompt }
+            _notifications.value = _notifications.value.filter { it.isOngoing || it.isUrgentPrompt }.toImmutableList()
         }
 
         /**
@@ -163,11 +168,11 @@ class MeeGoNotificationListener : NotificationListenerService() {
 
             _notifications.value = _notifications.value.map { item ->
                 if (item.key == key) {
-                    item.copy(isUnread = false, replies = item.replies + text)
+                    item.copy(isUnread = false, replies = (item.replies + text).toImmutableList())
                 } else {
                     item
                 }
-            }
+            }.toImmutableList()
         }
 
         fun toggleMediaPlayPause() {
@@ -547,10 +552,11 @@ class MeeGoNotificationListener : NotificationListenerService() {
                     appIconBitmap = appIcon,
                     avatarBitmap = avatar,
                     pictureBitmap = picture,
-                    replies = existingReplies[sbn.key].orEmpty(),
-                    actions = actionButtons,
+                    replies = existingReplies[sbn.key].orEmpty().toImmutableList(),
+                    actions = actionButtons.toImmutableList(),
                 )
             }
+            .toImmutableList()
 
         replyActions.clear()
         replyActions.putAll(nextReplyActions)
@@ -637,7 +643,7 @@ class MeeGoNotificationListener : NotificationListenerService() {
             ?: runCatching { notification.smallIcon?.loadDrawable(this) }.getOrNull()
             ?: return null
 
-        val squircle = runCatching { iconEngine.renderSquircleBitmap(appDrawable) }.getOrNull()
+        val squircle = runCatching { iconEngine.renderEventSquircleBitmap(appDrawable) }.getOrNull()
         if (squircle != null) {
             pkgSquircleCache.put(pkg, squircle)
         }
@@ -645,19 +651,24 @@ class MeeGoNotificationListener : NotificationListenerService() {
     }
 
     private fun extractLargeIcon(notification: Notification, extras: Bundle): Bitmap? {
+        val targetPx = (42f * resources.displayMetrics.density).toInt().coerceIn(72, 128)
         val iconBitmap = runCatching {
-            notification.getLargeIcon()?.loadDrawable(this)?.let { drawableToBitmap(it, 128) }
+            notification.getLargeIcon()?.loadDrawable(this)?.let { drawableToBitmap(it, targetPx) }
         }.getOrNull()
         if (iconBitmap != null) return iconBitmap
 
         @Suppress("DEPRECATION")
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            extras.getParcelable(Notification.EXTRA_LARGE_ICON, Bitmap::class.java)
-                ?: extras.getParcelable(Notification.EXTRA_LARGE_ICON, Icon::class.java)
-                    ?.loadDrawable(this)?.let { drawableToBitmap(it, 128) }
-        } else {
-            extras.getParcelable(Notification.EXTRA_LARGE_ICON) as? Bitmap
-        }
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                extras.getParcelable(Notification.EXTRA_LARGE_ICON, Bitmap::class.java)
+                    ?.let { downscaleIfNeeded(it, targetPx) }
+                    ?: extras.getParcelable(Notification.EXTRA_LARGE_ICON, Icon::class.java)
+                        ?.loadDrawable(this)?.let { drawableToBitmap(it, targetPx) }
+            } else {
+                (extras.getParcelable(Notification.EXTRA_LARGE_ICON) as? Bitmap)
+                    ?.let { downscaleIfNeeded(it, targetPx) }
+            }
+        }.getOrNull()
     }
 
     private fun extractPicture(extras: Bundle): Bitmap? {
@@ -691,7 +702,7 @@ class MeeGoNotificationListener : NotificationListenerService() {
         val scale = minOf(1f, maxSize.toFloat() / maxOf(w, h))
         val targetW = (w * scale).toInt().coerceAtLeast(1)
         val targetH = (h * scale).toInt().coerceAtLeast(1)
-        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(targetW, targetH)
         val canvas = Canvas(bmp)
         drawable.setBounds(0, 0, targetW, targetH)
         drawable.draw(canvas)
@@ -704,7 +715,7 @@ class MeeGoNotificationListener : NotificationListenerService() {
         val ratio = maxDim.toFloat() / longest.toFloat()
         val w = (source.width * ratio).toInt().coerceAtLeast(1)
         val h = (source.height * ratio).toInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(source, w, h, true)
+        return source.scale(w, h)
     }
 
     private fun extractReplyAction(notification: Notification): Triple<Notification.Action, RemoteInput, String>? {
